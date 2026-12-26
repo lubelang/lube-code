@@ -347,6 +347,7 @@
       this.charW = measureCharWidth(this.fontSize);
 
       this.buildDOM();
+      if (this.buf.binary || !this.scroller) return;
       this.rebuildVisibleMap();
       this.scroller.scrollTop = this.buf.scrollTop || 0;
       this.renderViewport();
@@ -355,6 +356,17 @@
 
     buildDOM() {
       if (this.buf.binary) {
+        const lowerP = String(this.buf.path || "").toLowerCase();
+        if (this.buf.fullPath && /\.(png|jpe?g|gif|webp|ico|bmp)$/.test(lowerP)) {
+          const imgSrc = `/api/ext-webview-file?path=${encodeURIComponent(this.buf.fullPath)}`;
+          this.container.innerHTML = `
+            <div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;overflow:auto;padding:24px;background:var(--editor-background)">
+              <img src="${esc(imgSrc)}" alt="${esc(this.buf.path)}" style="max-width:90%;max-height:82%;object-fit:contain;border-radius:4px;box-shadow:0 8px 28px rgba(0,0,0,0.45);background-image:linear-gradient(45deg,rgba(128,128,128,0.14) 25%,transparent 25%),linear-gradient(-45deg,rgba(128,128,128,0.14) 25%,transparent 25%),linear-gradient(45deg,transparent 75%,rgba(128,128,128,0.14) 75%),linear-gradient(-45deg,transparent 75%,rgba(128,128,128,0.14) 75%);background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0" />
+              <div style="font-size:12px;opacity:0.68;font-family:var(--vscode-mono)">${esc(this.buf.path)}</div>
+            </div>
+          `;
+          return;
+        }
         const hexPairs = (this.buf.hex || "").match(/.{1,2}/g) || [];
         let rows = "";
         for (let i = 0; i < hexPairs.length; i += 16) {
@@ -1772,26 +1784,28 @@
     },
     execCommand(groupIdx, cmd, arg) {
       const inst = instances.get(groupIdx);
-      return inst ? inst.execEditorCommand(cmd, arg) : false;
+      return (inst && !inst.buf.binary && inst.scroller) ? inst.execEditorCommand(cmd, arg) : false;
     },
     revealLine(groupIdx, line, col) {
       const inst = instances.get(groupIdx);
-      if (inst) inst.revealLine(line, col);
+      if (inst && !inst.buf.binary && inst.scroller) inst.revealLine(line, col);
     },
     refreshGutter(filePath) {
       for (const inst of instances.values()) {
-        if (inst.tab && inst.tab.path === filePath) inst.renderViewport();
+        if (inst.tab && inst.tab.path === filePath && !inst.buf.binary && inst.scroller) inst.renderViewport();
       }
     },
     onDiagnostics(filePath) {
       for (const inst of instances.values()) {
-        if (inst.tab && inst.tab.path === filePath) inst.renderViewport();
+        if (inst.tab && inst.tab.path === filePath && !inst.buf.binary && inst.scroller) inst.renderViewport();
       }
     },
     onThemeChanged() {
       for (const inst of instances.values()) {
-        inst.renderViewport();
-        inst.drawMinimap();
+        if (!inst.buf.binary && inst.scroller) {
+          inst.renderViewport();
+          inst.drawMinimap();
+        }
       }
     },
     registerGrammar(langId, rules) {

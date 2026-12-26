@@ -287,8 +287,9 @@ if len(CLI_OPTS.paths) > 0 {
   }
 }
 
-// When launched directly from macOS Finder / Dock / Spotlight (and not `-n`), cwd is "/" — restore last recent project folder or HOME
-if not CLI_OPTS.new_window and (initial_ws == "/" or initial_ws == "") {
+// When launched without explicit folder/file CLI arguments (Dock, Spotlight, Finder, or bare `lcode`, and not `-n`),
+// always reopen the last opened project folder from recent workspaces just like VS Code!
+if not CLI_OPTS.new_window and len(CLI_OPTS.paths) == 0 and len(CLI_OPTS.diff_files) == 0 and not CLI_OPTS.read_stdin {
   imut recents = load_recent_workspaces()
   mut restored = ""
   for rw in recents {
@@ -299,7 +300,7 @@ if not CLI_OPTS.new_window and (initial_ws == "/" or initial_ws == "") {
   }
   if restored != "" {
     initial_ws = restored
-  } else {
+  } else if initial_ws == "/" or initial_ws == "" {
     imut home_dir = sys.env("HOME", "")
     if home_dir != "" and fs.exists(home_dir) { initial_ws = home_dir }
   }

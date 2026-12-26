@@ -13,7 +13,12 @@ fn resolve_workspace_path(root: str, rel_or_abs: str): str {
 fn list_directory_tree(root: str, rel: str = "", depth: Number = 1): List {
   imut target = resolve_workspace_path(root, rel)
   if not fs.exists(target) or not fs.is_dir(target) { return [] }
-  imut names = fs.list_dir(target)
+  mut names = []
+  try {
+    names = fs.list_dir(target)
+  } catch _ {
+    return []
+  }
   mut dirs = []
   mut files = []
   for name in names {

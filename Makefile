@@ -37,15 +37,17 @@ plugins/lcode_os$(PLUGIN_EXT): src/c/lcode_os.c | plugins
 	$(CC) $(CFLAGS) $(PLUGIN_FLAGS) -I$(LUBE_DIR)/src -o $@ $< $(OS_LIBS)
 
 build: plugin sync-plugins
-	LUBE_PLUGINS="$(CURDIR)/plugins:$(LUBE_DIR)/plugins" LUBE_SRC="$(LUBE_DIR)/src" $(LUBE) --build src/main.lube -o lcode
+	LUBE_PLUGINS="$(CURDIR)/plugins:$(LUBE_DIR)/plugins" LUBE_SRC="$(LUBE_DIR)/src" $(LUBE) --build --small src/main.lube -o lcode
 
 app: build
 ifeq ($(UNAME),Darwin)
-	mkdir -p "$(APP_BUNDLE)/Contents/MacOS/plugins"
+	rm -rf "$(APP_BUNDLE)/Contents/MacOS/plugins" "$(APP_BUNDLE)/Contents/_CodeSignature"
+	mkdir -p "$(APP_BUNDLE)/Contents/MacOS"
+	mkdir -p "$(APP_BUNDLE)/Contents/lib/lube/plugins"
 	mkdir -p "$(APP_BUNDLE)/Contents/Resources/app/bin"
 	cp -f lcode "$(APP_BUNDLE)/Contents/MacOS/LubeCode"
 	chmod +x "$(APP_BUNDLE)/Contents/MacOS/LubeCode"
-	cp -f plugins/*$(PLUGIN_EXT) "$(APP_BUNDLE)/Contents/MacOS/plugins/"
+	cp -f plugins/*$(PLUGIN_EXT) "$(APP_BUNDLE)/Contents/lib/lube/plugins/"
 	cp -f resources/LubeCode.icns "$(APP_BUNDLE)/Contents/Resources/LubeCode.icns"
 	rsync -a --delete ui "$(APP_BUNDLE)/Contents/Resources/app/"
 	rsync -a --delete ext_host "$(APP_BUNDLE)/Contents/Resources/app/"
@@ -93,6 +95,11 @@ ifeq ($(UNAME),Darwin)
 		'  <key>LSMinimumSystemVersion</key><string>12.0</string>' \
 		'  <key>NSHighResolutionCapable</key><true/>' \
 		'  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>' \
+		'  <key>NSRemovableVolumesUsageDescription</key><string>Lube Code accesses source code workspaces stored on external and removable volumes.</string>' \
+		'  <key>NSNetworkVolumesUsageDescription</key><string>Lube Code accesses source code workspaces stored on network volumes.</string>' \
+		'  <key>NSDesktopFolderUsageDescription</key><string>Lube Code accesses files and project folders on your Desktop.</string>' \
+		'  <key>NSDocumentsFolderUsageDescription</key><string>Lube Code accesses files and project folders in your Documents folder.</string>' \
+		'  <key>NSDownloadsFolderUsageDescription</key><string>Lube Code accesses files and project folders in your Downloads folder.</string>' \
 		'  <key>CFBundleDocumentTypes</key>' \
 		'  <array>' \
 		'    <dict>' \
@@ -128,6 +135,8 @@ ifeq ($(UNAME),Darwin)
 		'</dict>' \
 		'</plist>' \
 		> "$(APP_BUNDLE)/Contents/Info.plist"
+	@codesign --force --sign - "$(APP_BUNDLE)/Contents/lib/lube/plugins/"*$(PLUGIN_EXT)
+	@codesign --force --deep --sign - --identifier dev.lube.code "$(APP_BUNDLE)"
 	touch "$(APP_BUNDLE)"
 	@if [ -x "$(LSREGISTER)" ]; then "$(LSREGISTER)" -f "$(APP_BUNDLE)" >/dev/null 2>&1 || true; fi
 endif

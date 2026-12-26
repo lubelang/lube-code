@@ -32,6 +32,7 @@
     compareSelectedPath: "",
 
     // Explorer section expansion states (matches fresh VS Code out-of-the-box!)
+    workspaceTreeExpanded: true,
     showOpenEditors: false,
     outlineExpanded: false,
     timelineExpanded: false,
@@ -174,6 +175,9 @@
     ctxMenu: null,
     modalDialog: null,
     toasts: [],
+    settingsModalOpen: false,
+    settingsModalMaximized: false,
+    settingsTocExpanded: {},
     settingsFilter: "",
     settingsCategory: "commonly_used",
     settingsScope: "user",
@@ -654,6 +658,17 @@
   /* ---------------- Command Dispatcher ---------------- */
   async function execCommand(cmd, arg) {
     S.openMenuIdx = -1;
+    if (typeof cmd === "string" && cmd.includes("?") && !cmd.startsWith("open_recent:")) {
+      const qIdx = cmd.indexOf("?");
+      const rawArgs = cmd.slice(qIdx + 1);
+      cmd = cmd.slice(0, qIdx);
+      if (arg === undefined && rawArgs) {
+        try {
+          const parsed = JSON.parse(decodeURIComponent(rawArgs));
+          arg = Array.isArray(parsed) ? parsed[0] : parsed;
+        } catch (_) {}
+      }
+    }
     if (typeof cmd === "string" && cmd.startsWith("open_recent:")) {
       const rp = cmd.slice(12);
       if (rp) {
@@ -675,8 +690,25 @@
       case "workbench.action.gotoSymbol":
       case "workbench.action.showAllSymbols": openQuickSymbol(); break;
       case "workbench.action.selectTheme": openThemePicker(); break;
-      case "workbench.action.openSettings": openSpecialTab("settings", "Settings"); break;
-      case "workbench.action.openSettingsJson": openSettingsJsonBuffer(); break;
+      case "workbench.action.openSettings":
+        for (const grp of S.groups) {
+          const sIdx = grp.tabs.findIndex(t => t.kind === "settings");
+          if (sIdx >= 0) {
+            grp.tabs.splice(sIdx, 1);
+            if (grp.activeTabId === "special:settings") {
+              grp.activeTabId = grp.tabs[0] ? grp.tabs[0].id : "";
+            }
+          }
+        }
+        S.settingsModalOpen = true;
+        renderWorkbench();
+        setTimeout(() => { const si = document.getElementById("settings-search-input"); if (si) si.focus(); }, 15);
+        break;
+      case "workbench.action.openSettingsJson":
+        S.settingsModalOpen = false;
+        openSettingsJsonBuffer();
+        renderOverlays();
+        break;
       case "workbench.action.openGlobalKeybindings": openSpecialTab("keybindings", "Keyboard Shortcuts"); break;
       case "workbench.action.openWalkthrough": openSpecialTab("welcome", "Welcome"); break;
       case "workbench.action.files.newUntitledFile": {
@@ -1168,7 +1200,8 @@
       case "workbench.action.openOnlineServicesSettings":
       case "workbench.action.openTelemetrySettings":
       case "workbench.profiles.actions.manageProfiles":
-        openSpecialTab("settings", "Settings");
+        S.settingsModalOpen = true;
+        renderOverlays();
         break;
       case "workbench.action.reloadWindow": location.reload(); break;
       case "workbench.action.installCommandLine": {
@@ -2508,7 +2541,7 @@
   }
 
   function syncLiveWebviewBounds() {
-    const hasBlockingPopup = S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!(S.copilot && S.copilot.popover);
+    const hasBlockingPopup = S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!S.settingsModalOpen || !!(S.copilot && S.copilot.popover);
     const visibleSlots = new Map();
     if (!S.zenMode) {
       document.querySelectorAll(".wb-wv-slot[data-wvid]").forEach(slot => {
@@ -2583,6 +2616,73 @@
     });
   }
 
+  function bindExtViewBodyInteractions(container) {
+    if (!container) return;
+    container.querySelectorAll("[data-cmd]").forEach(el => {
+      el.onclick = (e) => { e.stopPropagation(); execCommand(el.dataset.cmd); };
+    });
+    container.querySelectorAll("[data-exttree-node]").forEach(el => {
+      el.onclick = async (e) => {
+        e.stopPropagation();
+        const viewId = el.dataset.exttreeView;
+        const extId = el.dataset.exttreeExt;
+        const nodeId = el.dataset.exttreeNode;
+        const col = Number(el.dataset.exttreeCol) || 0;
+        const cmd = el.dataset.exttreeCmd;
+        const argTok = el.dataset.exttreeArg;
+
+        if (col > 0) {
+          const st = S.extTrees[viewId];
+          if (st) {
+            const curExp = !!st.expanded[nodeId];
+            st.expanded[nodeId] = !curExp;
+            refreshExtViewBodiesInPlace(viewId);
+            if (!curExp && !st.childrenByNode[nodeId]) {
+              try {
+                const res = await rpc("tree.children", { extId, viewId, nodeId });
+                st.childrenByNode[nodeId] = (res && res.items) || [];
+              } catch (_) {
+                st.childrenByNode[nodeId] = [];
+              }
+              refreshExtViewBodiesInPlace(viewId);
+            }
+          }
+        } else if (cmd === "__open_resource__" && argTok) {
+          openFile(argTok);
+        } else if (cmd) {
+          rpc("command.exec", { command: cmd, extId, argToken: argTok }).catch(() => {});
+        }
+      };
+    });
+  }
+
+  function findContributedViewDef(viewId) {
+    const bv = (S.builtinViews || []).find(v => v.id === viewId);
+    if (bv) return { vw: bv, extId: bv.extId, extDisplayName: bv.extDisplayName || bv.extId, extCmds: [], isFirst: false };
+    for (const vc of [...(S.activityContainers || []), ...(S.secondaryContainers || [])]) {
+      const idx = (vc.views || []).findIndex(v => v.id === viewId);
+      if (idx >= 0) {
+        return {
+          vw: vc.views[idx],
+          extId: vc.extId,
+          extDisplayName: vc.extDisplayName || vc.title,
+          extCmds: S.commands.filter(c => c.extId === vc.extId),
+          isFirst: idx === 0
+        };
+      }
+    }
+    return null;
+  }
+
+  function refreshExtViewBodiesInPlace(viewId) {
+    const found = findContributedViewDef(viewId);
+    if (!found) return;
+    document.querySelectorAll(`[data-extview-body="${CSS.escape(viewId)}"]`).forEach(box => {
+      box.innerHTML = renderExtTreeOrWelcomeInnerHtml(found.extId, found.extDisplayName, found.vw, found.extCmds, found.isFirst);
+      bindExtViewBodyInteractions(box);
+    });
+  }
+
   function ensureExtensionTreeLoaded(extId, viewId, force = false) {
     if (!extId || !viewId) return;
     let st = S.extTrees[viewId];
@@ -2597,10 +2697,11 @@
       st.loaded = true;
       st.hasProvider = !!(res && res.hasProvider);
       st.items = (res && res.items) || [];
-      renderSidebar();
+      refreshExtViewBodiesInPlace(viewId);
     }).catch(() => {
       st.loading = false;
       st.loaded = true;
+      refreshExtViewBodiesInPlace(viewId);
     });
   }
 
@@ -2617,11 +2718,13 @@
   function renderExtTreeNodesHtml(extId, viewId, items, depth = 0) {
     const st = S.extTrees[viewId] || { childrenByNode: {}, expanded: {} };
     return (items || []).map(it => {
+      const dispLabel = String(it.label || it.description || it.tooltip || "").trim();
+      if (!dispLabel) return "";
       const hasKids = it.collapsibleState > 0;
       const isExp = !!st.expanded[it.nodeId] || (it.collapsibleState === 2 && st.expanded[it.nodeId] !== false);
       const pad = 8 + depth * 12;
       let html = `
-        <div class="tree-row" style="padding-left:${pad}px" title="${esc(it.tooltip || it.label)}"
+        <div class="tree-row" style="padding-left:${pad}px" title="${esc(it.tooltip || dispLabel)}"
              data-exttree-view="${esc(viewId)}" data-exttree-ext="${esc(extId)}"
              data-exttree-node="${esc(it.nodeId)}" data-exttree-col="${it.collapsibleState}"
              data-exttree-cmd="${esc(it.command || "")}" data-exttree-arg="${esc(it.argToken || "")}">
@@ -2629,8 +2732,8 @@
             ${hasKids ? (isExp ? I.chevronDown : I.chevronRight) : ""}
           </span>
           ${renderTreeItemIconHtml(it.icon)}
-          <span class="fname">${I.renderTextWithCodicons(it.label, esc, 13)}</span>
-          ${it.description ? `<span style="font-size:11px;opacity:0.55;margin-left:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.description)}</span>` : ""}
+          <span class="fname">${I.renderTextWithCodicons(dispLabel, esc, 13)}</span>
+          ${it.description && it.label ? `<span style="font-size:11px;opacity:0.55;margin-left:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.description)}</span>` : ""}
         </div>
       `;
       if (hasKids && isExp && st.childrenByNode[it.nodeId]) {
@@ -2640,18 +2743,22 @@
     }).join("");
   }
 
-  function renderExtTreeOrWelcomeBodyHtml(extId, extDisplayName, vw, extCmds, isFirst) {
+  function renderExtTreeOrWelcomeInnerHtml(extId, extDisplayName, vw, extCmds, isFirst) {
     setTimeout(() => ensureExtensionTreeLoaded(extId, vw.id), 0);
     const st = S.extTrees[vw.id];
-    if (st && st.hasProvider && st.items && st.items.length > 0) {
-      return `<div style="padding:2px 0">${renderExtTreeNodesHtml(extId, vw.id, st.items, 0)}</div>`;
+    const nonEmptyItems = (st && st.hasProvider && Array.isArray(st.items))
+      ? st.items.filter(it => String(it.label || it.description || "").trim() !== "")
+      : [];
+    if (nonEmptyItems.length > 0) {
+      return `<div style="padding:2px 0">${renderExtTreeNodesHtml(extId, vw.id, nonEmptyItems, 0)}</div>`;
     }
+    const primaryWelcome = (vw.welcomes && vw.welcomes.length) ? [vw.welcomes[0]] : [];
     return `
       <div style="padding:8px 14px">
-        ${st && st.loading ? `<div style="font-size:11.5px;opacity:0.65;margin-bottom:6px">Activating ${esc(extDisplayName)}...</div>` : ""}
-        ${(vw.welcomes || []).length
-          ? vw.welcomes.map(renderWelcomeMarkdownWithButtons).join("")
-          : `<div style="font-size:12px;opacity:0.75;margin-bottom:8px">${esc(extDisplayName)} — ${esc(vw.name)} ready.</div>`}
+        ${st && st.loading ? `<div style="font-size:11.5px;opacity:0.65;margin-bottom:4px">Loading ${esc(vw.name || extDisplayName)}...</div>` : ""}
+        ${primaryWelcome.length
+          ? primaryWelcome.map(renderWelcomeMarkdownWithButtons).join("")
+          : `<div style="font-size:12px;opacity:0.72">${esc( st && st.loaded ? `No ${vw.name} items in the current workspace.` : `${extDisplayName} — ${vw.name}` )}</div>`}
         ${isFirst && extCmds && extCmds.length ? `
           <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">
             ${extCmds.slice(0, 6).map(c => `
@@ -2666,22 +2773,26 @@
     `;
   }
 
+  function renderExtTreeOrWelcomeBodyHtml(extId, extDisplayName, vw, extCmds, isFirst) {
+    return `<div data-extview-body="${esc(vw.id)}">${renderExtTreeOrWelcomeInnerHtml(extId, extDisplayName, vw, extCmds, isFirst)}</div>`;
+  }
+
   function renderContributedBuiltinViewsHtml(containerName) {
     const matching = (S.builtinViews || []).filter(v => v.container === containerName);
     if (!matching.length) return "";
     return matching.map(vw => {
       const skey = `builtin:${containerName}:${vw.id}`;
-      const open = S.extSectionOpen[skey] != null ? S.extSectionOpen[skey] : false;
+      const open = S.extSectionOpen[skey] === true;
       const paneId = `extpane-${skey}`;
       return `
         <div class="sash-h sb-stack-sash"></div>
-        <div class="sb-section-hdr" data-tog-extsec="${esc(skey)}">
+        <div class="sb-section-hdr" data-tog-extsec="${esc(skey)}" data-sec-open="${open ? "1" : "0"}">
           <span class="left">${open ? I.chevronDown : I.chevronRight} <span>${esc(vw.name.toUpperCase())}</span></span>
         </div>
         ${open ? `
-          <div class="sb-scroll sb-resizable-pane" data-pane-id="${esc(paneId)}" data-default-weight="0.55" style="${paneFlexStyle(paneId, 0.55)}">
+          <div class="sb-scroll sb-resizable-pane" data-pane-id="${esc(paneId)}" data-default-weight="0.45" style="${paneFlexStyle(paneId, 0.45)}">
             ${vw.viewType === "webview"
-              ? (() => { setTimeout(() => requestExtensionWebviewResolve(vw.extId, vw.id), 0); return `<div class="wb-wv-slot" data-wvid="${esc(vw.id)}" data-wvext="${esc(vw.extId)}" style="width:100%;height:100%;min-height:140px"></div>`; })()
+              ? (() => { setTimeout(() => requestExtensionWebviewResolve(vw.extId, vw.id), 0); return `<div class="wb-wv-slot" data-wvid="${esc(vw.id)}" data-wvext="${esc(vw.extId)}" style="width:100%;height:100%;min-height:120px"></div>`; })()
               : renderExtTreeOrWelcomeBodyHtml(vw.extId, vw.extDisplayName, vw, [], false)}
           </div>
         ` : ""}
@@ -2746,7 +2857,7 @@
         const paneId = `extpane-${skey}`;
         return `
           ${idx > 0 ? `<div class="sash-h sb-stack-sash"></div>` : ""}
-          <div class="sb-section-hdr ${idx === 0 ? "no-top-border" : ""}" data-tog-extsec="${esc(skey)}">
+          <div class="sb-section-hdr ${idx === 0 ? "no-top-border" : ""}" data-tog-extsec="${esc(skey)}" data-sec-open="${open ? "1" : "0"}">
             <span class="left">${open ? I.chevronDown : I.chevronRight} <span>${esc(vw.name || vc.title)}</span></span>
           </div>
           ${open ? `
@@ -2821,8 +2932,8 @@
           </div>
           <div class="sash-h sb-stack-sash"></div>
         ` : ""}
-        <div class="sb-section-hdr ${S.showOpenEditors ? "" : "no-top-border"}">
-          <span class="left">${I.chevronDown} <span>${esc(S.workspaceName)}</span></span>
+        <div class="sb-section-hdr ${S.showOpenEditors ? "" : "no-top-border"}" id="tog-workspace-tree">
+          <span class="left">${S.workspaceTreeExpanded !== false ? I.chevronDown : I.chevronRight} <span>${esc(S.workspaceName)}</span></span>
           <div class="hdr-hover-actions">
             <span class="icon-btn" data-cmd="explorer.newFile" title="New File...">${I.newFile}</span>
             <span class="icon-btn" data-cmd="explorer.newFolder" title="New Folder...">${I.newFolder}</span>
@@ -2830,7 +2941,16 @@
             <span class="icon-btn" data-cmd="workbench.files.action.collapseExplorerFolders" title="Collapse Folders in Explorer">${I.collapseAll}</span>
           </div>
         </div>
-        <div class="sb-scroll sb-resizable-pane" id="explorer-tree-scroll" data-pane-id="exp-tree" data-default-weight="1.8" style="${paneFlexStyle("exp-tree", 1.8)}">${renderTreeNodes(S.tree, 0, gmap)}</div>
+        ${S.workspaceTreeExpanded !== false ? `<div class="sb-scroll sb-resizable-pane" id="explorer-tree-scroll" data-pane-id="exp-tree" data-default-weight="1.8" style="${paneFlexStyle("exp-tree", 1.8)}">${
+          S.tree && S.tree.length > 0
+            ? renderTreeNodes(S.tree, 0, gmap)
+            : (S.treeLoading
+                ? `<div style="padding:10px 18px;font-size:12px;opacity:0.65">Loading ${esc(S.workspaceName)}...</div>`
+                : `<div style="padding:10px 18px;font-size:12px;display:flex;flex-direction:column;gap:8px">
+                    <span style="opacity:0.75">No files listed in <code>${esc(S.workspaceName)}</code>.</span>
+                    ${S.workspace.startsWith("/Volumes/") ? `<button class="vs-btn" style="width:100%" data-cmd="workbench.action.files.openFolder">Allow Access to External Volume...</button>` : ""}
+                  </div>`)
+        }</div>` : ""}
         <div class="sash-h sb-stack-sash"></div>
         <div class="sb-section-hdr" id="tog-outline">
           <span class="left">${S.outlineExpanded ? I.chevronDown : I.chevronRight} <span>OUTLINE</span></span>
@@ -3131,22 +3251,134 @@
     `;
   }
 
-  const SETTINGS_CATEGORIES = [
-    { id: "commonly_used", label: "Commonly Used", match: k => ["files.autoSave", "editor.fontSize", "editor.fontFamily", "editor.tabSize", "editor.renderWhitespace", "editor.cursorStyle", "editor.wordWrap", "workbench.colorTheme"].includes(k) },
-    { id: "editor", label: "Text Editor", match: k => k.startsWith("editor.") },
-    { id: "editor_cursor", label: "Cursor", sub: true, match: k => k.startsWith("editor.cursor") },
-    { id: "editor_font", label: "Font", sub: true, match: k => k.startsWith("editor.font") || k === "editor.lineHeight" },
-    { id: "editor_formatting", label: "Formatting", sub: true, match: k => k.includes("format") || k === "editor.tabSize" || k === "editor.insertSpaces" },
-    { id: "editor_minimap", label: "Minimap", sub: true, match: k => k.startsWith("editor.minimap") },
-    { id: "files", label: "Files", sub: true, match: k => k.startsWith("files.") },
-    { id: "workbench", label: "Workbench", match: k => k.startsWith("workbench.") || k.startsWith("breadcrumbs.") },
-    { id: "workbench_appearance", label: "Appearance", sub: true, match: k => ["workbench.colorTheme", "workbench.iconTheme", "workbench.fontAliasing", "workbench.sideBar.location", "workbench.statusBar.visible", "workbench.activityBar.location"].includes(k) },
-    { id: "window", label: "Window", match: k => k.startsWith("window.") || k === "workbench.startupEditor" },
-    { id: "features", label: "Features", match: k => k.startsWith("terminal.") || k.startsWith("explorer.") || k.startsWith("search.") || k.startsWith("git.") },
-    { id: "features_terminal", label: "Terminal", sub: true, match: k => k.startsWith("terminal.") },
-    { id: "application", label: "Application", match: k => k.startsWith("http.") || k.startsWith("update.") || k === "workbench.fontAliasing" },
-    { id: "security", label: "Security", match: k => k.startsWith("security.") },
-    { id: "extensions", label: "Extensions", match: k => k.startsWith("lube.") || (!k.startsWith("editor.") && !k.startsWith("workbench.") && !k.startsWith("files.") && !k.startsWith("terminal.")) }
+  const COMMONLY_USED_ORDER = [
+    "editor.fontSize",
+    "editor.formatOnSave",
+    "files.autoSave",
+    "editor.defaultFormatter",
+    "editor.fontFamily",
+    "editor.wordWrap",
+    "chat.agent.maxRequests",
+    "editor.tabSize",
+    "editor.renderWhitespace",
+    "editor.cursorStyle",
+    "workbench.colorTheme"
+  ];
+
+  const SETTINGS_DEFAULT_VALUES = {
+    "workbench.colorTheme": "Default Dark Modern",
+    "workbench.iconTheme": "vs-seti",
+    "workbench.fontAliasing": "auto",
+    "workbench.sideBar.location": "left",
+    "workbench.statusBar.visible": true,
+    "workbench.activityBar.location": "default",
+    "workbench.startupEditor": "welcomePage",
+    "breadcrumbs.enabled": true,
+    "editor.fontSize": 13,
+    "editor.fontFamily": "Menlo, Monaco, 'Courier New', monospace",
+    "editor.fontWeight": "normal",
+    "editor.lineHeight": 20,
+    "editor.tabSize": 2,
+    "editor.insertSpaces": true,
+    "editor.wordWrap": "off",
+    "editor.minimap.enabled": true,
+    "editor.lineNumbers": "on",
+    "editor.renderWhitespace": "selection",
+    "editor.cursorBlinking": "blink",
+    "editor.cursorStyle": "line",
+    "editor.bracketPairColorization.enabled": true,
+    "editor.autoClosingBrackets": "always",
+    "editor.formatOnSave": false,
+    "editor.defaultFormatter": "None",
+    "files.autoSave": "off",
+    "files.autoSaveDelay": 1000,
+    "chat.agent.maxRequests": 50,
+    "chat.commandCenter.enabled": true,
+    "window.newWindowDimensions": "default",
+    "security.workspace.trust.enabled": true,
+    "terminal.integrated.fontSize": 12.5,
+    "terminal.integrated.fontFamily": "Menlo, Monaco, 'Courier New', monospace",
+    "terminal.integrated.defaultProfile.osx": "zsh",
+    "terminal.integrated.scrollback": 5000,
+    "lube.path": "/Volumes/1tb_External/dev/lube/lube"
+  };
+
+  const SETTINGS_ENUM_OPTIONS = {
+    "files.autoSave": ["off", "afterDelay", "onFocusChange", "onWindowChange"],
+    "editor.defaultFormatter": ["None", "Lube Language Support (lube-lang.lube-lang)"],
+    "editor.wordWrap": ["off", "on", "wordWrapColumn", "bounded"],
+    "editor.renderWhitespace": ["none", "boundary", "selection", "trailing", "all"],
+    "editor.cursorStyle": ["line", "block", "underline", "line-thin", "block-outline", "underline-thin"],
+    "editor.cursorBlinking": ["blink", "smooth", "phase", "expand", "solid"],
+    "editor.lineNumbers": ["on", "off", "relative", "interval"],
+    "editor.autoClosingBrackets": ["always", "languageDefined", "beforeWhitespace", "never"],
+    "editor.fontWeight": ["normal", "bold", "300", "400", "500", "600", "700"],
+    "workbench.iconTheme": ["vs-seti", "minimal", "none"],
+    "workbench.fontAliasing": ["auto", "default", "antialiased", "none"],
+    "workbench.sideBar.location": ["left", "right"],
+    "workbench.activityBar.location": ["default", "top", "bottom", "hidden"],
+    "workbench.startupEditor": ["welcomePage", "readme", "newUntitledFile", "none"],
+    "window.newWindowDimensions": ["default", "inherit", "offset", "maximized", "fullscreen"],
+    "terminal.integrated.defaultProfile.osx": ["zsh", "bash", "fish"]
+  };
+
+  const SETTINGS_TOC_TREE = [
+    { id: "commonly_used", label: "Commonly Used", match: k => COMMONLY_USED_ORDER.includes(k) },
+    {
+      id: "editor", label: "Text Editor", match: k => k.startsWith("editor.") || k.startsWith("files."),
+      children: [
+        { id: "editor_cursor", label: "Cursor", match: k => k.startsWith("editor.cursor") },
+        { id: "editor_font", label: "Font", match: k => k.startsWith("editor.font") || k === "editor.lineHeight" },
+        { id: "editor_formatting", label: "Formatting", match: k => k.includes("format") || k.includes("Formatter") || k === "editor.tabSize" || k === "editor.insertSpaces" },
+        { id: "editor_minimap", label: "Minimap", match: k => k.startsWith("editor.minimap") },
+        { id: "files", label: "Files", match: k => k.startsWith("files.") }
+      ]
+    },
+    {
+      id: "workbench", label: "Workbench", match: k => k.startsWith("workbench.") || k.startsWith("breadcrumbs."),
+      children: [
+        { id: "workbench_appearance", label: "Appearance", match: k => ["workbench.colorTheme", "workbench.iconTheme", "workbench.fontAliasing", "workbench.sideBar.location", "workbench.statusBar.visible", "workbench.activityBar.location"].includes(k) },
+        { id: "workbench_breadcrumbs", label: "Breadcrumbs", match: k => k.startsWith("breadcrumbs.") },
+        { id: "workbench_editor", label: "Editor Management", match: k => k === "workbench.startupEditor" }
+      ]
+    },
+    {
+      id: "window", label: "Window", match: k => k.startsWith("window.") || k === "workbench.startupEditor",
+      children: [
+        { id: "window_new", label: "New Window", match: k => k.startsWith("window.") }
+      ]
+    },
+    {
+      id: "chat", label: "Chat", match: k => k.startsWith("chat."),
+      children: [
+        { id: "chat_agent", label: "Agent", match: k => k.startsWith("chat.agent.") }
+      ]
+    },
+    {
+      id: "features", label: "Features", match: k => k.startsWith("terminal.") || k.startsWith("explorer.") || k.startsWith("search.") || k.startsWith("git."),
+      children: [
+        { id: "features_explorer", label: "Explorer", match: k => k.startsWith("files.exclude") || k.startsWith("explorer.") },
+        { id: "features_terminal", label: "Terminal", match: k => k.startsWith("terminal.") }
+      ]
+    },
+    {
+      id: "application", label: "Application", match: k => k.startsWith("http.") || k.startsWith("update.") || k === "workbench.fontAliasing",
+      children: [
+        { id: "application_sync", label: "Settings Sync", match: k => k === "workbench.colorTheme" || k === "workbench.fontAliasing" }
+      ]
+    },
+    {
+      id: "security", label: "Security", match: k => k.startsWith("security."),
+      children: [
+        { id: "security_workspace", label: "Workspace", match: k => k.startsWith("security.workspace") }
+      ]
+    },
+    {
+      id: "extensions", label: "Extensions", match: k => k.startsWith("lube.") || (!k.startsWith("editor.") && !k.startsWith("workbench.") && !k.startsWith("files.") && !k.startsWith("terminal.") && !k.startsWith("chat.") && !k.startsWith("window.") && !k.startsWith("security.") && !k.startsWith("breadcrumbs.")),
+      children: [
+        { id: "ext_lube", label: "Lube", match: k => k.startsWith("lube.") }
+      ]
+    }
   ];
 
   const SETTINGS_DESCRIPTIONS = {
@@ -3154,12 +3386,12 @@
     "files.autoSaveDelay": "Controls the delay in ms after which an editor with unsaved changes is saved automatically.",
     "files.exclude": "Configure glob patterns for excluding files and folders in Explorer and search.",
     "editor.fontSize": "Controls the font size in pixels.",
-    "editor.fontFamily": "Controls the font family used in the code editor.",
+    "editor.fontFamily": "Controls the font family.",
     "editor.fontWeight": "Controls the font weight. Accepts \"normal\" and \"bold\" keywords or values between 1 and 1000.",
     "editor.lineHeight": "Controls the line height in pixels.",
     "editor.tabSize": "The number of spaces a tab is equal to.",
     "editor.insertSpaces": "Insert spaces when pressing Tab.",
-    "editor.wordWrap": "Controls how lines should wrap (\"off\" or \"on\").",
+    "editor.wordWrap": "Controls how lines should wrap.",
     "editor.minimap.enabled": "Controls whether the minimap is shown.",
     "editor.lineNumbers": "Controls the display of line numbers.",
     "editor.renderWhitespace": "Controls how the editor should render whitespace characters.",
@@ -3167,14 +3399,20 @@
     "editor.cursorStyle": "Controls the cursor style in the editor.",
     "editor.bracketPairColorization.enabled": "Controls whether bracket pair colorization is enabled.",
     "editor.autoClosingBrackets": "Controls whether the editor should automatically close brackets after the user adds an opening bracket.",
-    "editor.formatOnSave": "Format a file on save.",
+    "editor.formatOnSave": "Format a file on save. A formatter must be available and the editor must not be shutting down. When Files: Auto Save is set to afterDelay, the file will only be formatted when saved explicitly.",
+    "editor.defaultFormatter": "Defines a default formatter which takes precedence over all other formatter settings. Must be the identifier of an extension contributing a formatter.",
+    "chat.agent.maxRequests": "The maximum number of requests to allow per-turn when using an agent. When the limit is reached, will ask to confirm to continue.",
+    "chat.commandCenter.enabled": "Controls whether the chat icon and menu are shown in the title bar Command Center.",
+    "window.newWindowDimensions": "Controls the dimensions of opening a new window when at least one window is already open.",
+    "security.workspace.trust.enabled": "Controls whether or not Workspace Trust is enabled within Lube Code.",
+    "breadcrumbs.enabled": "Enable/disable navigation breadcrumbs at the top of the editor.",
     "workbench.colorTheme": "Specifies the color theme used in the workbench.",
     "workbench.iconTheme": "Specifies the file icon theme used in the workbench.",
-    "workbench.fontAliasing": "Controls font aliasing method in the workbench (auto uses DPI-aware macOS CoreText smoothing).",
+    "workbench.fontAliasing": "Controls font aliasing method in the workbench.",
     "workbench.sideBar.location": "Controls the location of the primary side bar and activity bar.",
     "workbench.statusBar.visible": "Controls the visibility of the status bar at the bottom of the workbench.",
     "workbench.activityBar.location": "Controls the location of the Activity Bar in the workbench.",
-    "workbench.startupEditor": "Controls which editor is shown at startup.",
+    "workbench.startupEditor": "Controls which editor is shown at startup, if none are restored from the previous session.",
     "terminal.integrated.fontSize": "Controls the font size in pixels of the integrated terminal.",
     "terminal.integrated.fontFamily": "Controls the font family of the integrated terminal.",
     "terminal.integrated.defaultProfile.osx": "The default terminal profile on macOS.",
@@ -3182,69 +3420,137 @@
     "lube.path": "Path to the Lube compiler and runtime executable."
   };
 
+  function findSettingsCategoryNode(catId) {
+    for (const top of SETTINGS_TOC_TREE) {
+      if (top.id === catId) return top;
+      for (const ch of (top.children || [])) {
+        if (ch.id === catId) return ch;
+      }
+    }
+    return SETTINGS_TOC_TREE[0];
+  }
+
   function renderSettingsRowsListHtml() {
-    const allKeys = Object.keys(S.settings || {}).sort();
+    const mergedSettings = Object.assign({}, SETTINGS_DEFAULT_VALUES, S.settings || {});
+    let allKeys = Object.keys(mergedSettings);
     const q = (S.settingsFilter || "").trim().toLowerCase();
-    const activeCat = SETTINGS_CATEGORIES.find(c => c.id === S.settingsCategory) || SETTINGS_CATEGORIES[0];
-    const keys = allKeys.filter(k => {
+    const activeCat = findSettingsCategoryNode(S.settingsCategory);
+
+    let keys = allKeys.filter(k => {
+      if (q === "@modified") {
+        return JSON.stringify(mergedSettings[k]) !== JSON.stringify(SETTINGS_DEFAULT_VALUES[k]);
+      }
       if (q) {
         const desc = (SETTINGS_DESCRIPTIONS[k] || "").toLowerCase();
-        return k.toLowerCase().includes(q) || desc.includes(q) || String(S.settings[k]).toLowerCase().includes(q);
+        return k.toLowerCase().includes(q) || desc.includes(q) || String(mergedSettings[k]).toLowerCase().includes(q);
       }
       return activeCat ? activeCat.match(k) : true;
     });
-    if (!keys.length) {
-      return `<div style="padding:20px 10px;opacity:0.65;font-size:13px">No settings found matching your query.</div>`;
+
+    if (!q && activeCat && activeCat.id === "commonly_used") {
+      keys.sort((a, b) => COMMONLY_USED_ORDER.indexOf(a) - COMMONLY_USED_ORDER.indexOf(b));
+    } else {
+      keys.sort();
     }
-    return keys.map(k => {
-      const val = S.settings[k];
+
+    const headingTitle = q ? `Search Results (${keys.length})` : (activeCat ? activeCat.label : "Commonly Used");
+    if (!keys.length) {
+      return `<div class="vs-settings-section-heading">${esc(headingTitle)}</div><div style="padding:12px 14px;opacity:0.65;font-size:13px">No settings found matching your query.</div>`;
+    }
+
+    const gearSm = I.settingsSm || I.settings.replace('width="24" height="24"', 'width="14" height="14"');
+    const rowsHtml = keys.map(k => {
+      const val = mergedSettings[k];
+      const isMod = Object.prototype.hasOwnProperty.call(SETTINGS_DEFAULT_VALUES, k) && JSON.stringify(val) !== JSON.stringify(SETTINGS_DEFAULT_VALUES[k]);
       const parts = k.split(".");
-      const catTitle = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
-      const leafTitle = parts.slice(1).map(p => p.replace(/([A-Z])/g, " $1").replace(/^./, c => c.toUpperCase())).join(": ");
+      const fmtWord = s => s.replace(/([A-Z])/g, " $1").replace(/^./, c => c.toUpperCase());
+      const catPrefix = parts.length > 2
+        ? `${fmtWord(parts[0])} › ${parts.slice(1, -1).map(fmtWord).join(" › ")}:`
+        : `${fmtWord(parts[0])}:`;
+      const leafTitle = fmtWord(parts[parts.length - 1] || k);
       const desc = SETTINGS_DESCRIPTIONS[k] || `Configure ${k}.`;
+
       let ctrl = "";
       if (typeof val === "boolean") {
-        ctrl = `<label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px"><input type="checkbox" data-setbool="${esc(k)}" ${val ? "checked" : ""}/> <span>${esc(desc)}</span></label>`;
+        ctrl = `<label class="setting-checkbox-row"><input type="checkbox" data-setbool="${esc(k)}" ${val ? "checked" : ""}/> <span>${esc(desc)}</span></label>`;
       } else if (k === "workbench.colorTheme") {
-        ctrl = `<select class="qi-input" style="max-width:300px" data-settheme="1">${S.themes.map(t => `<option value="${esc(t.id)}" ${t.id === val ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select>`;
+        ctrl = `<select class="setting-select" data-settheme="1">${S.themes.map(t => `<option value="${esc(t.id)}" ${t.id === val ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select>`;
+      } else if (SETTINGS_ENUM_OPTIONS[k]) {
+        const opts = SETTINGS_ENUM_OPTIONS[k].includes(String(val)) ? SETTINGS_ENUM_OPTIONS[k] : [String(val), ...SETTINGS_ENUM_OPTIONS[k]];
+        ctrl = `<select class="setting-select" data-setstr="${esc(k)}">${opts.map(o => `<option value="${esc(o)}" ${String(val) === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
       } else if (typeof val === "number") {
-        ctrl = `<input class="qi-input" style="max-width:160px" type="number" data-setnum="${esc(k)}" value="${val}" />`;
+        ctrl = `<input class="setting-input num" type="number" data-setnum="${esc(k)}" value="${val}" />`;
       } else if (typeof val === "string") {
-        ctrl = `<input class="qi-input" style="max-width:460px" type="text" data-setstr="${esc(k)}" value="${esc(val)}" />`;
+        ctrl = `<input class="setting-input txt" type="text" data-setstr="${esc(k)}" value="${esc(val)}" />`;
       } else {
         ctrl = `<code style="opacity:0.78;font-family:var(--vscode-mono);font-size:12px">${esc(JSON.stringify(val))}</code>`;
       }
+
       return `
-        <div class="setting-row">
-          <div class="setting-key"><span>${esc(catTitle)}:</span> ${esc(leafTitle || k)}</div>
+        <div class="setting-row ${isMod ? "modified" : ""}">
+          <span class="setting-gear-btn" data-setgear="${esc(k)}" title="More Actions...">${gearSm}</span>
+          <div class="setting-key"><span class="cat-prefix">${esc(catPrefix)}</span>${esc(leafTitle)}${isMod ? `<span class="mod-note">(Modified)</span>` : ""}</div>
           ${typeof val === "boolean" ? "" : `<div class="setting-desc">${esc(desc)}</div>`}
           <div>${ctrl}</div>
         </div>
       `;
     }).join("");
+
+    return `<div class="vs-settings-section-heading">${esc(headingTitle)}</div>${rowsHtml}`;
+  }
+
+  function renderSettingsTocHtml() {
+    const chevR = I.chevronRight.replace('width="16" height="16"', 'width="13" height="13"');
+    const chevD = I.chevronDown.replace('width="16" height="16"', 'width="13" height="13"');
+    let out = "";
+    for (const cat of SETTINGS_TOC_TREE) {
+      const hasKids = Array.isArray(cat.children) && cat.children.length > 0;
+      const exp = !!S.settingsTocExpanded[cat.id];
+      const active = !S.settingsFilter && S.settingsCategory === cat.id;
+      out += `
+        <div class="vs-settings-toc-item ${active ? "active" : ""}" data-setcat="${esc(cat.id)}" data-haschildren="${hasKids ? "1" : "0"}">
+          <span class="toc-chev">${hasKids ? (exp ? chevD : chevR) : ""}</span>
+          <span>${esc(cat.label)}</span>
+        </div>
+      `;
+      if (hasKids && exp) {
+        for (const sub of cat.children) {
+          const subActive = !S.settingsFilter && S.settingsCategory === sub.id;
+          out += `
+            <div class="vs-settings-toc-item sub ${subActive ? "active" : ""}" data-setcat="${esc(sub.id)}">
+              <span>${esc(sub.label)}</span>
+            </div>
+          `;
+        }
+      }
+    }
+    return out;
   }
 
   function renderSettingsHtml() {
+    const clearIcon = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M10 3h3v1h-1v9l-1 1H4l-1-1V4H2V3h3V2a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1zM9 2H6v1h3V2zM4 13h7V4H4v9zm2-8H5v7h1V5zm1 0h1v7H7V5zm2 0h1v7H9V5z"/></svg>`;
+    const filterIcon = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M15 2v1.67l-5 4.759V14H6V8.429l-5-4.76V2h14zM7 8v5h2V8l5-4.76V3H2v.24L7 8z"/></svg>`;
     return `
-      <div class="settings-view">
+      <div class="settings-view" id="vs-settings-view-root">
         <div class="vs-settings-header">
-          <div class="vs-settings-search-row">
-            <input id="settings-search-input" class="qi-input" style="flex:1" type="text" placeholder="Search settings" value="${esc(S.settingsFilter || "")}" autocomplete="off" spellcheck="false" />
-            <button class="vs-btn secondary" style="width:auto;white-space:nowrap;padding:6px 12px" data-cmd="workbench.action.openSettingsJson" title="Open Settings (JSON)">Open Settings (JSON)</button>
+          <div class="vs-settings-search-box">
+            <input id="settings-search-input" class="vs-settings-search-input" type="text" placeholder="Search settings (⇅ for history)" value="${esc(S.settingsFilter || "")}" autocomplete="off" spellcheck="false" />
+            <div class="vs-settings-search-icons">
+              <span class="icon-btn" id="btn-settings-clear" style="width:20px;height:20px" title="Clear Settings Search Input">${clearIcon}</span>
+              <span class="icon-btn" id="btn-settings-filter" style="width:20px;height:20px" title="Filter Settings...">${filterIcon}</span>
+            </div>
           </div>
           <div class="vs-settings-tabs-row">
             <div class="vs-settings-scope-tabs">
               <div class="vs-settings-scope-tab ${S.settingsScope !== "workspace" ? "active" : ""}" data-setscope="user">User</div>
               <div class="vs-settings-scope-tab ${S.settingsScope === "workspace" ? "active" : ""}" data-setscope="workspace">Workspace</div>
             </div>
-            <span style="font-size:11.5px;opacity:0.6">~/.lcode/User/settings.json</span>
+            <button class="vs-settings-sync-btn" id="btn-settings-backup-sync">Backup and Sync Settings</button>
           </div>
         </div>
         <div class="vs-settings-body">
-          <div class="vs-settings-toc">
-            ${SETTINGS_CATEGORIES.map(c => `
-              <div class="vs-settings-toc-item ${c.sub ? "sub" : ""} ${!S.settingsFilter && S.settingsCategory === c.id ? "active" : ""}" data-setcat="${esc(c.id)}">${esc(c.label)}</div>
-            `).join("")}
+          <div class="vs-settings-toc" id="vs-settings-toc-mount">
+            ${renderSettingsTocHtml()}
           </div>
           <div class="vs-settings-main" id="vs-settings-rows-mount">
             ${renderSettingsRowsListHtml()}
@@ -4076,7 +4382,11 @@
         return;
       }
       if (window.LCodeEditor && window.LCodeEditor.mount) {
-        window.LCodeEditor.mount(mount, g, cur, idx);
+        try {
+          window.LCodeEditor.mount(mount, g, cur, idx);
+        } catch (err) {
+          console.error("Editor mount error:", err);
+        }
       }
     });
   }
@@ -4107,6 +4417,28 @@
       html += `
         <div class="menu-dropdown" style="position:fixed;left:${Math.round(r.left)}px;top:${Math.round(r.bottom)}px;z-index:10350;pointer-events:auto">
           ${renderMenuItemsHtml(menuItems)}
+        </div>
+      `;
+    }
+
+    if (S.settingsModalOpen) {
+      const slidersIcon = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style="opacity:0.8"><path d="M2 3h2V2h1v3H4V4H2V3zm4 0h8v1H6V3zm5 5h3V7h-3V6h-1v3h1V8zM2 7h7v1H2V7zm4 5h8v1H6v-1zm-4 0h2v-1h1v3H4v-1H2v-1z"/></svg>`;
+      const openJsonIcon = `<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><path d="M13.85 4.44l-3.28-3.3-.35-.14H2.5l-.5.5v13l.5.5h11l.5-.5V4.8l-.15-.36zM13 14H3V2h6v3.5l.5.5H13v8zM10 5V2.2L12.8 5H10z"/></svg>`;
+      const dockTabIcon = `<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><path d="M14 2H2L1 3v10l1 1h12l1-1V3l-1-1zm0 11H8V3h6v10zM7 13H2V3h5v10z"/></svg>`;
+      const maxIcon = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M3 3v10h10V3H3zm9 9H4V4h8v8z"/></svg>`;
+      html += `
+        <div class="vs-settings-modal-backdrop" id="settings-modal-backdrop"></div>
+        <div class="vs-settings-modal ${S.settingsModalMaximized ? "maximized" : ""}" id="vs-settings-modal">
+          <div class="vs-settings-modal-titlebar">
+            <div class="vs-settings-modal-title">${slidersIcon} <span>Settings</span></div>
+            <div class="vs-settings-modal-actions">
+              <span class="icon-btn" id="btn-smodal-json" title="Open Settings (JSON)">${openJsonIcon}</span>
+              <span class="icon-btn" id="btn-smodal-dock" title="Open Settings in Editor Tab">${dockTabIcon}</span>
+              <span class="icon-btn" id="btn-smodal-max" title="${S.settingsModalMaximized ? "Restore" : "Maximize"}">${maxIcon}</span>
+              <span class="icon-btn" id="btn-smodal-close" title="Close (Esc)">${I.close}</span>
+            </div>
+          </div>
+          ${renderSettingsHtml()}
         </div>
       `;
     }
@@ -4237,10 +4569,171 @@
     renderOverlays();
   }
 
+  function bindSettingsInteractiveRoot(rootEl) {
+    if (!rootEl) return;
+    const bindRowControls = (scopeEl) => {
+      if (!scopeEl) return;
+      scopeEl.querySelectorAll("[data-setbool]").forEach(el => {
+        el.onchange = async () => {
+          S.settings[el.dataset.setbool] = el.checked;
+          applySettings(S.settings);
+          await rpc("settings.update", { key: el.dataset.setbool, value: el.checked });
+          const rowsMount = rootEl.querySelector("#vs-settings-rows-mount");
+          if (rowsMount) { rowsMount.innerHTML = renderSettingsRowsListHtml(); bindRowControls(rowsMount); }
+        };
+      });
+      scopeEl.querySelectorAll("[data-setnum]").forEach(el => {
+        el.onchange = async () => {
+          const nv = Number(el.value);
+          S.settings[el.dataset.setnum] = nv;
+          applySettings(S.settings);
+          await rpc("settings.update", { key: el.dataset.setnum, value: nv });
+          const rowsMount = rootEl.querySelector("#vs-settings-rows-mount");
+          if (rowsMount) { rowsMount.innerHTML = renderSettingsRowsListHtml(); bindRowControls(rowsMount); }
+        };
+      });
+      scopeEl.querySelectorAll("[data-setstr]").forEach(el => {
+        el.onchange = async () => {
+          S.settings[el.dataset.setstr] = el.value;
+          applySettings(S.settings);
+          await rpc("settings.update", { key: el.dataset.setstr, value: el.value });
+          const rowsMount = rootEl.querySelector("#vs-settings-rows-mount");
+          if (rowsMount) { rowsMount.innerHTML = renderSettingsRowsListHtml(); bindRowControls(rowsMount); }
+        };
+      });
+      scopeEl.querySelectorAll("[data-settheme]").forEach(el => {
+        el.onchange = () => rpc("theme.set", { id: el.value });
+      });
+      scopeEl.querySelectorAll("[data-setgear]").forEach(el => {
+        el.onclick = (e) => {
+          e.stopPropagation();
+          const k = el.dataset.setgear;
+          const r = el.getBoundingClientRect();
+          const defVal = SETTINGS_DEFAULT_VALUES[k];
+          S.ctxMenu = {
+            x: Math.round(r.right + 4),
+            y: Math.round(r.top),
+            items: [
+              {
+                label: "Reset Setting",
+                enabled: defVal !== undefined && JSON.stringify(S.settings[k]) !== JSON.stringify(defVal),
+                action: async () => {
+                  if (defVal !== undefined) {
+                    S.settings[k] = defVal;
+                    applySettings(S.settings);
+                    await rpc("settings.update", { key: k, value: defVal });
+                    if (S.settingsModalOpen) renderOverlays();
+                    else renderCenterEditorsOnly();
+                  }
+                }
+              },
+              { separator: true },
+              { label: "Copy Setting ID", action: () => { rpc("clipboard.set", { text: k }); notify(`Copied '${k}'`); } },
+              { label: "Copy Setting as JSON", action: () => { rpc("clipboard.set", { text: `"${k}": ${JSON.stringify(S.settings[k])}` }); notify(`Copied '${k}' as JSON`); } }
+            ]
+          };
+          renderOverlays();
+        };
+      });
+    };
+
+    bindRowControls(rootEl);
+
+    const refreshTocAndRows = () => {
+      const tocM = rootEl.querySelector("#vs-settings-toc-mount");
+      const rowsM = rootEl.querySelector("#vs-settings-rows-mount");
+      if (tocM) {
+        tocM.innerHTML = renderSettingsTocHtml();
+        bindTocClicks(tocM);
+      }
+      if (rowsM) {
+        rowsM.innerHTML = renderSettingsRowsListHtml();
+        bindRowControls(rowsM);
+      }
+    };
+
+    const bindTocClicks = (tocScope) => {
+      tocScope.querySelectorAll("[data-setcat]").forEach(el => {
+        el.onmousedown = (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          const cid = el.dataset.setcat;
+          if (el.dataset.haschildren === "1") {
+            S.settingsTocExpanded[cid] = (S.settingsCategory === cid) ? !S.settingsTocExpanded[cid] : true;
+          }
+          S.settingsCategory = cid;
+          S.settingsFilter = "";
+          const si = rootEl.querySelector("#settings-search-input");
+          if (si) si.value = "";
+          refreshTocAndRows();
+        };
+      });
+    };
+    bindTocClicks(rootEl);
+
+    const setSearch = rootEl.querySelector("#settings-search-input");
+    if (setSearch) {
+      setSearch.oninput = () => {
+        S.settingsFilter = setSearch.value;
+        refreshTocAndRows();
+      };
+    }
+
+    const clrBtn = rootEl.querySelector("#btn-settings-clear");
+    if (clrBtn) {
+      clrBtn.onclick = () => {
+        S.settingsFilter = "";
+        if (setSearch) { setSearch.value = ""; setSearch.focus(); }
+        refreshTocAndRows();
+      };
+    }
+
+    const fltBtn = rootEl.querySelector("#btn-settings-filter");
+    if (fltBtn) {
+      fltBtn.onclick = (e) => {
+        e.stopPropagation();
+        const r = fltBtn.getBoundingClientRect();
+        toggleAnchorMenu("btn-settings-filter", Math.max(8, Math.round(r.right - 210)), Math.round(r.bottom + 4), [
+          { label: "Modified", detail: "@modified", action: () => { S.settingsFilter = "@modified"; if (setSearch) setSearch.value = "@modified"; refreshTocAndRows(); } },
+          { label: "Commonly Used", action: () => { S.settingsFilter = ""; S.settingsCategory = "commonly_used"; if (setSearch) setSearch.value = ""; refreshTocAndRows(); } },
+          { separator: true },
+          { label: "Open Settings (JSON)", action: () => execCommand("workbench.action.openSettingsJson") }
+        ]);
+      };
+    }
+
+    const syncBtn = rootEl.querySelector("#btn-settings-backup-sync");
+    if (syncBtn) {
+      syncBtn.onclick = () => {
+        notify("Settings Sync: Backed up User settings to ~/.lcode/User/settings.json");
+      };
+    }
+
+    rootEl.querySelectorAll("[data-setscope]").forEach(el => {
+      el.onclick = () => {
+        S.settingsScope = el.dataset.setscope;
+        rootEl.querySelectorAll("[data-setscope]").forEach(t => t.classList.toggle("active", t.dataset.setscope === S.settingsScope));
+      };
+    });
+  }
+
   /* ---------------- Event Binding ---------------- */
   function bindOverlayEvents() {
     const qb = document.getElementById("qi-backdrop");
     if (qb) qb.onclick = () => closeQuickInput(true);
+
+    const smBack = document.getElementById("settings-modal-backdrop");
+    if (smBack) smBack.onmousedown = (e) => { if (e.button === 0) { S.settingsModalOpen = false; renderOverlays(); } };
+    const smClose = document.getElementById("btn-smodal-close");
+    if (smClose) smClose.onclick = () => { S.settingsModalOpen = false; renderOverlays(); };
+    const smMax = document.getElementById("btn-smodal-max");
+    if (smMax) smMax.onclick = () => { S.settingsModalMaximized = !S.settingsModalMaximized; renderOverlays(); };
+    const smJson = document.getElementById("btn-smodal-json");
+    if (smJson) smJson.onclick = () => execCommand("workbench.action.openSettingsJson");
+    const smDock = document.getElementById("btn-smodal-dock");
+    if (smDock) smDock.onclick = () => { S.settingsModalOpen = false; openSpecialTab("settings", "Settings"); renderOverlays(); };
+    const smRoot = document.querySelector("#vs-settings-modal #vs-settings-view-root");
+    if (smRoot) bindSettingsInteractiveRoot(smRoot);
 
     const ctxEl = document.getElementById("wb-ctx-menu");
     if (ctxEl) {
@@ -4445,34 +4938,35 @@
       };
     }
 
-    const togOut = document.getElementById("tog-outline");
-    if (togOut) togOut.onclick = () => { S.outlineExpanded = !S.outlineExpanded; renderSidebar(); };
-    const togTime = document.getElementById("tog-timeline");
-    if (togTime) togTime.onclick = () => { S.timelineExpanded = !S.timelineExpanded; renderSidebar(); };
-    const togOpenEd = document.getElementById("tog-open-editors");
-    if (togOpenEd) togOpenEd.onclick = () => { S.showOpenEditors = false; renderSidebar(); };
-    const togEi = document.getElementById("tog-ext-installed");
-    if (togEi) togEi.onclick = () => { S.extInstalledOpen = !S.extInstalledOpen; renderSidebar(); };
-    const togEm = document.getElementById("tog-ext-market");
-    if (togEm) togEm.onclick = () => { S.extMarketOpen = !S.extMarketOpen; renderSidebar(); };
-    const togScmS = document.getElementById("tog-scm-staged");
-    if (togScmS) togScmS.onclick = (e) => { if (!e.target.closest(".icon-btn")) { S.scmStagedOpen = !S.scmStagedOpen; renderSidebar(); } };
-    const togScmC = document.getElementById("tog-scm-changes");
-    if (togScmC) togScmC.onclick = (e) => { if (!e.target.closest(".icon-btn")) { S.scmChangesOpen = !S.scmChangesOpen; renderSidebar(); } };
-    const togDbgV = document.getElementById("tog-dbg-vars");
-    if (togDbgV) togDbgV.onclick = () => { S.dbgVarsOpen = !S.dbgVarsOpen; renderSidebar(); };
-    const togDbgS = document.getElementById("tog-dbg-stack");
-    if (togDbgS) togDbgS.onclick = () => { S.dbgStackOpen = !S.dbgStackOpen; renderSidebar(); };
-    const togDbgB = document.getElementById("tog-dbg-bps");
-    if (togDbgB) togDbgB.onclick = () => { S.dbgBpsOpen = !S.dbgBpsOpen; renderSidebar(); };
+    const bindInstantSectionToggle = (el, fn) => {
+      if (!el) return;
+      el.onmousedown = (e) => {
+        if (e.button !== 0 || e.target.closest(".icon-btn, .hdr-hover-actions")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        fn();
+      };
+    };
+
+    bindInstantSectionToggle(document.getElementById("tog-workspace-tree"), () => { S.workspaceTreeExpanded = S.workspaceTreeExpanded === false; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-outline"), () => { S.outlineExpanded = !S.outlineExpanded; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-timeline"), () => { S.timelineExpanded = !S.timelineExpanded; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-open-editors"), () => { S.showOpenEditors = false; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-ext-installed"), () => { S.extInstalledOpen = !S.extInstalledOpen; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-ext-market"), () => { S.extMarketOpen = !S.extMarketOpen; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-scm-staged"), () => { S.scmStagedOpen = !S.scmStagedOpen; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-scm-changes"), () => { S.scmChangesOpen = !S.scmChangesOpen; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-dbg-vars"), () => { S.dbgVarsOpen = !S.dbgVarsOpen; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-dbg-stack"), () => { S.dbgStackOpen = !S.dbgStackOpen; renderSidebar(); });
+    bindInstantSectionToggle(document.getElementById("tog-dbg-bps"), () => { S.dbgBpsOpen = !S.dbgBpsOpen; renderSidebar(); });
 
     sb.querySelectorAll("[data-tog-extsec]").forEach(el => {
-      el.onclick = () => {
+      bindInstantSectionToggle(el, () => {
         const k = el.dataset.togExtsec;
-        const cur = S.extSectionOpen[k] != null ? S.extSectionOpen[k] : true;
-        S.extSectionOpen[k] = !cur;
+        const currentlyOpen = el.dataset.secOpen === "1";
+        S.extSectionOpen[k] = !currentlyOpen;
         renderSidebar();
-      };
+      });
     });
 
     sb.querySelectorAll("[data-open-extdetail]").forEach(el => {
@@ -4514,38 +5008,7 @@
       };
     });
 
-    sb.querySelectorAll("[data-exttree-node]").forEach(el => {
-      el.onclick = async (e) => {
-        e.stopPropagation();
-        const viewId = el.dataset.exttreeView;
-        const extId = el.dataset.exttreeExt;
-        const nodeId = el.dataset.exttreeNode;
-        const col = Number(el.dataset.exttreeCol) || 0;
-        const cmd = el.dataset.exttreeCmd;
-        const argTok = el.dataset.exttreeArg;
-
-        if (col > 0) {
-          const st = S.extTrees[viewId];
-          if (st) {
-            const curExp = !!st.expanded[nodeId];
-            st.expanded[nodeId] = !curExp;
-            if (!curExp && !st.childrenByNode[nodeId]) {
-              try {
-                const res = await rpc("tree.children", { extId, viewId, nodeId });
-                st.childrenByNode[nodeId] = (res && res.items) || [];
-              } catch (_) {
-                st.childrenByNode[nodeId] = [];
-              }
-            }
-            renderSidebar();
-          }
-        } else if (cmd === "__open_resource__" && argTok) {
-          openFile(argTok);
-        } else if (cmd) {
-          rpc("command.exec", { command: cmd, extId, argToken: argTok }).catch(() => {});
-        }
-      };
-    });
+    bindExtViewBodyInteractions(sb);
 
     bindChatInputs(sb, renderSidebar);
     bindStackedSidebarSashes(sb);
@@ -4856,41 +5319,8 @@
       };
     });
 
-    const bindSettingsControls = (scopeEl) => {
-      if (!scopeEl) return;
-      scopeEl.querySelectorAll("[data-setbool]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setbool, el.checked); });
-      scopeEl.querySelectorAll("[data-setnum]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setnum, Number(el.value)); });
-      scopeEl.querySelectorAll("[data-setstr]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setstr, el.value); });
-      scopeEl.querySelectorAll("[data-settheme]").forEach(el => { el.onchange = () => rpc("theme.set", { id: el.value }); });
-    };
-    bindSettingsControls(eg);
-    const setSearch = eg.querySelector("#settings-search-input");
-    if (setSearch) {
-      setSearch.oninput = () => {
-        S.settingsFilter = setSearch.value;
-        const rowsMount = eg.querySelector("#vs-settings-rows-mount");
-        if (rowsMount) {
-          rowsMount.innerHTML = renderSettingsRowsListHtml();
-          bindSettingsControls(rowsMount);
-        }
-        eg.querySelectorAll("[data-setcat]").forEach(cEl => {
-          cEl.classList.toggle("active", !S.settingsFilter && cEl.dataset.setcat === S.settingsCategory);
-        });
-      };
-    }
-    eg.querySelectorAll("[data-setcat]").forEach(el => {
-      el.onclick = () => {
-        S.settingsCategory = el.dataset.setcat;
-        S.settingsFilter = "";
-        renderCenterEditorsOnly();
-      };
-    });
-    eg.querySelectorAll("[data-setscope]").forEach(el => {
-      el.onclick = () => {
-        S.settingsScope = el.dataset.setscope;
-        renderCenterEditorsOnly();
-      };
-    });
+    const dockedSettings = eg.querySelector("#vs-settings-view-root");
+    if (dockedSettings) bindSettingsInteractiveRoot(dockedSettings);
 
     // Resizable Split Editor Group vertical sashes
     eg.querySelectorAll(".editor-group-sash").forEach(sash => {
@@ -5321,8 +5751,8 @@
       const idx = children.indexOf(sash);
       if (idx < 0) return;
       let prevPane = null, nextPane = null;
-      for (let i = idx - 1; i >= 0; i--) {
-        if (children[i].classList.contains("sb-resizable-pane")) { prevPane = children[i]; break; }
+      if (idx > 0 && children[idx - 1].classList.contains("sb-resizable-pane")) {
+        prevPane = children[idx - 1];
       }
       for (let i = idx + 1; i < children.length; i++) {
         if (children[i].classList.contains("sb-resizable-pane")) { nextPane = children[i]; break; }
@@ -6102,6 +6532,14 @@
         e.preventDefault();
         e.stopPropagation();
         dismissTransientMenus(null);
+        return;
+      }
+      if (S.settingsModalOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        S.settingsModalOpen = false;
+        renderOverlays();
+        return;
       }
     }
   }, true);
@@ -6343,7 +6781,7 @@
 
       if (sess.hasSavedGroups && Array.isArray(sess.groups) && sess.groups.length > 0) {
         const rebuiltGroups = sess.groups.map((g, idx) => {
-          const tabs = (g.tabs || []).map(t => ({
+          const tabs = (g.tabs || []).filter(t => t.kind !== "settings").map(t => ({
             id: t.id,
             kind: t.kind || "code",
             title: t.title || (t.path ? t.path.split("/").pop() : "Tab"),
@@ -6969,7 +7407,7 @@
       const wvRoot = document.getElementById("lcode-persistent-webviews");
       if (wvRoot) {
         wvRoot.querySelectorAll("iframe").forEach(ifr => {
-          const hasModal = !!(S.modalDialog || S.quickInput || S.ctxMenu || S.openMenuIdx >= 0 || (S.copilot && S.copilot.popover));
+          const hasModal = !!(S.modalDialog || S.quickInput || S.ctxMenu || S.settingsModalOpen || S.openMenuIdx >= 0 || (S.copilot && S.copilot.popover));
           ifr.style.pointerEvents = hasModal ? "none" : "auto";
         });
       }

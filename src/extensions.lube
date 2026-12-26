@@ -12,7 +12,13 @@ fn if_trim_dot(p: str): str {
 fn _localize_nls(raw_val: str, nls: Object): str {
   if len(raw_val) >= 3 and raw_val.starts_with("%") and raw_val.ends_with("%") {
     imut k = raw_val.slice(1, len(raw_val) - 1)
-    if has(nls, k) { return str(nls[k]) }
+    if has(nls, k) {
+      imut entry = nls[k]
+      if type(entry) == "Object" and has(entry, "message") {
+        return str(entry.message)
+      }
+      return str(entry)
+    }
   }
   return raw_val
 }
