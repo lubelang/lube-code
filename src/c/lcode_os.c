@@ -1294,6 +1294,12 @@ typedef struct {
     int id;
     id win;
     id webview;
+    int tb_active;
+    int tb_blocked;
+    double tb_height;
+    int tb_nrects;
+    double tb_x1[16];
+    double tb_x2[16];
 } MacWin;
 
 static MacWin g_wins[MAX_WINS];
@@ -1341,6 +1347,47 @@ static void lcode_webview_mouse_down(id self, SEL _cmd, id event) {
         send_id(event, "retain");
         if (g_last_mouse_down_ev) send_void(g_last_mouse_down_ev, "release");
         g_last_mouse_down_ev = event;
+
+        MacWin *mw = NULL;
+        for (int i = 0; i < MAX_WINS; i++) {
+            if (g_wins[i].used && g_wins[i].open && g_wins[i].webview == self) {
+                mw = &g_wins[i];
+                break;
+            }
+        }
+        if (mw && mw->win && mw->tb_active && !mw->tb_blocked && mw->tb_height > 10.0) {
+            unsigned long smask = get_ulong(mw->win, "styleMask");
+            if (!(smask & (1UL << 14))) {
+                CPoint loc = SEND(CPoint(*)(id, SEL))(event, sel("locationInWindow"));
+                CPoint vpt = SEND(CPoint(*)(id, SEL, CPoint, id))(self, sel("convertPoint:fromView:"), loc, NULL);
+                CRect wb = SEND(CRect(*)(id, SEL))(self, sel("bounds"));
+                signed char flipped = SEND(signed char(*)(id, SEL))(self, sel("isFlipped"));
+                double top_y = flipped ? vpt.y : (wb.size.h - vpt.y);
+                double x = vpt.x;
+                /* Leave top 4pt and right 4pt free for native macOS window edge resizing */
+                if (top_y >= 4.0 && top_y <= mw->tb_height && x >= 72.0 && x <= (wb.size.w - 4.0)) {
+                    int hit_ctrl = 0;
+                    for (int k = 0; k < mw->tb_nrects; k++) {
+                        if (x >= (mw->tb_x1[k] - 3.0) && x <= (mw->tb_x2[k] + 3.0)) {
+                            hit_ctrl = 1;
+                            break;
+                        }
+                    }
+                    if (!hit_ctrl) {
+                        long clicks = SEND(long (*)(id, SEL))(event, sel("clickCount"));
+                        if (clicks == 2) {
+                            send_obj(mw->win, "performZoom:", NULL);
+                            adjust_traffic_lights(mw->win);
+                            return;
+                        }
+                        if (clicks == 1) {
+                            send_obj(mw->win, "performWindowDragWithEvent:", event);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
     struct objc_super sup = { self, objc_getClass("WKWebView") };
     ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&sup, _cmd, event);
@@ -1373,12 +1420,58 @@ static void bridge_on_script_msg(id self, SEL _cmd, id controller, id message) {
     }
     const char *s = utf8_of(body);
     if (!s) return;
+    if (strncmp(s, "__lcode_tb:", 11) == 0) {
+        for (int i = 0; i < MAX_WINS; i++) {
+            if (g_wins[i].used && g_wins[i].webview == wv) {
+                const char *p = s + 11;
+                int act = 0, blk = 0;
+                double tbh = 35.0;
+                int nread = 0;
+                if (sscanf(p, "%d|%d|%lf|%n", &act, &blk, &tbh, &nread) >= 3) {
+                    g_wins[i].tb_active = act;
+                    g_wins[i].tb_blocked = blk;
+                    g_wins[i].tb_height = tbh;
+                    int nr = 0;
+                    const char * cur = p + nread;
+                    while (*cur && nr < 16) {
+                        char *e1 = NULL, *e2 = NULL;
+                        double x1 = strtod(cur, &e1);
+                        if (!e1 || e1 == cur || *e1 != ',') break;
+                        double x2 = strtod(e1 + 1, &e2);
+                        if (!e2 || e2 == e1 + 1) break;
+                        g_wins[i].tb_x1[nr] = x1;
+                        g_wins[i].tb_x2[nr] = x2;
+                        nr++;
+                        if (*e2 == ';') cur = e2 + 1;
+                        else break;
+                    }
+                    g_wins[i].tb_nrects = nr;
+                }
+                break;
+            }
+        }
+        return;
+    }
     if (strcmp(s, "__lcode_drag") == 0) {
         if (win_obj && g_last_mouse_down_ev) {
             unsigned long smask = get_ulong(win_obj, "styleMask");
             unsigned long btns = get_ulong(cls("NSEvent"), "pressedMouseButtons");
             if (!(smask & (1UL << 14)) && (btns & 1UL)) {
                 send_obj(win_obj, "performWindowDragWithEvent:", g_last_mouse_down_ev);
+                /* Synthesize matching mouseUp so WKWebView never retains a phantom pressed button */
+                if (wv) {
+                    CPoint loc = SEND(CPoint(*)(id, SEL))(g_last_mouse_down_ev, sel("locationInWindow"));
+                    long wnum = SEND(long (*)(id, SEL))(win_obj, sel("windowNumber"));
+                    double ts = SEND(double (*)(id, SEL))(g_last_mouse_down_ev, sel("timestamp")) + 0.02;
+                    id up_ev = SEND(id(*)(id, SEL, unsigned long, CPoint, unsigned long, double, long, id, short, long, float))(
+                        cls("NSEvent"),
+                        sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+                        2UL /* NSEventTypeLeftMouseUp */, loc, 0UL, ts, wnum, NULL, (short)0, 1L, 0.0f);
+                    if (up_ev) {
+                        struct objc_super sup = { wv, objc_getClass("WKWebView") };
+                        ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&sup, sel("mouseUp:"), up_ev);
+                    }
+                }
             }
         }
         return;
@@ -1766,6 +1859,10 @@ static LubeValue fn_window_open(LubeVM *vm, int argc, const LubeValue *argv) {
     g_wins[slot].id = wid;
     g_wins[slot].win = win;
     g_wins[slot].webview = wv;
+    g_wins[slot].tb_active = 0;
+    g_wins[slot].tb_blocked = 0;
+    g_wins[slot].tb_height = 35.0;
+    g_wins[slot].tb_nrects = 0;
     ar_pop(pool);
     return lube->number_value((double)wid);
 #else

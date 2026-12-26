@@ -2553,8 +2553,126 @@
     return ov;
   }
 
+  let isSashDragging = false;
+  let isItemDragging = false;
+  let sashSyncRaf = 0;
+  let tbRegionsSynced = false;
+
+  function syncNativeTitlebarHitRegions() {
+    if (!IS_NATIVE_MAC_WINDOW) return;
+    try {
+      const tb = document.getElementById("wb-titlebar");
+      const blocked = (S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!S.settingsModalOpen || !!(S.copilot && S.copilot.popover) || isSashDragging || isItemDragging) ? 1 : 0;
+      if (!tb || S.zenMode) {
+        window.webkit.messageHandlers.lcode.postMessage(`__lcode_tb:0|${blocked}|0|`);
+        tbRegionsSynced = true;
+        return;
+      }
+      const tr = tb.getBoundingClientRect();
+      if (tr.height < 10) {
+        window.webkit.messageHandlers.lcode.postMessage(`__lcode_tb:0|${blocked}|0|`);
+        tbRegionsSynced = true;
+        return;
+      }
+      const els = tb.querySelectorAll(".cc-nav-btn, .cc-search, .cc-agent-hub-btn, .tb-btn, .menubar");
+      const spans = [];
+      els.forEach(el => {
+        const r = el.getBoundingClientRect();
+        if (r.width > 1 && r.height > 1) {
+          spans.push(`${Math.round(r.left)},${Math.round(r.right)}`);
+        }
+      });
+      window.webkit.messageHandlers.lcode.postMessage(`__lcode_tb:1|${blocked}|${Math.round(tr.height)}|${spans.join(";")}`);
+      tbRegionsSynced = true;
+    } catch (_) {}
+  }
+
+  function scheduleSashWebviewAndTermSync() {
+    if (sashSyncRaf) return;
+    sashSyncRaf = requestAnimationFrame(() => {
+      sashSyncRaf = 0;
+      syncLiveWebviewBounds();
+      if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
+    });
+  }
+
+  function ensureSashDragShield(orientation) {
+    let sh = document.getElementById("wb-sash-drag-shield");
+    if (!sh) {
+      sh = document.createElement("div");
+      sh.id = "wb-sash-drag-shield";
+      sh.style.display = "none";
+      document.body.appendChild(sh);
+    }
+    sh.style.display = "block";
+    sh.style.cursor = orientation === "h" ? "row-resize" : "col-resize";
+    return sh;
+  }
+
+  function bindSashResize(sashEl, orientation, onStart) {
+    if (!sashEl) return;
+    sashEl.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const handlers = onStart(e);
+      if (!handlers) return;
+
+      isSashDragging = true;
+      sashEl.classList.add("dragging");
+      document.body.classList.add(orientation === "h" ? "sash-dragging-h" : "sash-dragging-v");
+      const shield = ensureSashDragShield(orientation);
+      const pid = e.pointerId;
+      try { shield.setPointerCapture(pid); } catch (_) {}
+      syncLiveWebviewBounds();
+
+      let ended = false;
+      const finish = (ev) => {
+        if (ended) return;
+        ended = true;
+        isSashDragging = false;
+        try { sashEl.classList.remove("dragging"); } catch (_) {}
+        document.querySelectorAll(".sash-v.dragging, .sash-h.dragging").forEach(el => el.classList.remove("dragging"));
+        document.body.classList.remove("sash-dragging-v", "sash-dragging-h");
+        try { if (shield.hasPointerCapture && shield.hasPointerCapture(pid)) shield.releasePointerCapture(pid); } catch (_) {}
+        shield.style.display = "none";
+        shield.onpointermove = null;
+        shield.onpointerup = null;
+        shield.onpointercancel = null;
+        window.removeEventListener("mousemove", onWinMove, true);
+        window.removeEventListener("mouseup", finish, true);
+        window.removeEventListener("blur", finish);
+        if (handlers.onEnd) {
+          try { handlers.onEnd(ev); } catch (_) {}
+        }
+        syncLiveWebviewBounds();
+        if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
+        schedulePersistSession(60);
+      };
+
+      const handleMove = (ev) => {
+        if (ended) return;
+        if (typeof ev.buttons === "number" && (ev.buttons & 1) === 0) {
+          finish(ev);
+          return;
+        }
+        ev.preventDefault();
+        if (handlers.onMove) handlers.onMove(ev);
+      };
+
+      const onWinMove = (ev) => handleMove(ev);
+
+      shield.onpointermove = handleMove;
+      shield.onpointerup = finish;
+      shield.onpointercancel = finish;
+      window.addEventListener("mousemove", onWinMove, true);
+      window.addEventListener("mouseup", finish, true);
+      window.addEventListener("blur", finish);
+    };
+  }
+
   function syncLiveWebviewBounds() {
-    const hasBlockingPopup = S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!S.settingsModalOpen || !!(S.copilot && S.copilot.popover);
+    const hasBlockingPopup = isSashDragging || isItemDragging || S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!S.settingsModalOpen || !!(S.copilot && S.copilot.popover);
     const visibleSlots = new Map();
     if (!S.zenMode) {
       document.querySelectorAll(".wb-wv-slot[data-wvid]").forEach(slot => {
@@ -2582,6 +2700,7 @@
         rec.iframe.style.pointerEvents = "none";
       }
     }
+    syncNativeTitlebarHitRegions();
   }
 
   window.addEventListener("resize", syncLiveWebviewBounds);
@@ -4280,33 +4399,37 @@
 
     const railSash = document.getElementById("agents-rail-sash");
     if (railSash) {
-      railSash.onmousedown = (e) => {
-        e.preventDefault();
-        railSash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-v");
-        const startX = e.clientX, startW = S.agentsRailWidth || 260;
-        const onMove = (ev) => {
-          const rawW = startW + (ev.clientX - startX);
-          if (rawW < 95) {
-            S.agentsRailVisible = false;
-            onUp();
-            renderWorkbench();
-            return;
+      bindSashResize(railSash, "v", (e) => {
+        const startX = e.clientX;
+        const startW = S.agentsRailWidth || 260;
+        return {
+          onMove(ev) {
+            const rawW = startW + (ev.clientX - startX);
+            if (rawW < 85) {
+              if (S.agentsRailVisible !== false) {
+                S.agentsRailVisible = false;
+                renderWorkbench();
+              }
+              return;
+            }
+            const maxW = Math.max(420, window.innerWidth - 320);
+            const nextW = Math.max(180, Math.min(maxW, rawW));
+            if (S.agentsRailVisible === false) {
+              if (rawW < 125) return;
+              S.agentsRailVisible = true;
+              S.agentsRailWidth = nextW;
+              renderWorkbench();
+              const newSash = document.getElementById("agents-rail-sash");
+              if (newSash) newSash.classList.add("dragging");
+              return;
+            }
+            S.agentsRailWidth = nextW;
+            const rl = document.getElementById("agents-rail");
+            if (rl) rl.style.width = S.agentsRailWidth + "px";
+            scheduleSashWebviewAndTermSync();
           }
-          S.agentsRailWidth = Math.max(180, Math.min(Math.max(420, window.innerWidth - 360), rawW));
-          const rl = document.getElementById("agents-rail");
-          if (rl) rl.style.width = S.agentsRailWidth + "px";
-          syncLiveWebviewBounds();
         };
-        const onUp = () => {
-          railSash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-v");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+      });
       railSash.ondblclick = () => {
         S.agentsRailWidth = 260;
         const rl = document.getElementById("agents-rail");
@@ -4316,36 +4439,28 @@
     }
 
     const agSplitSash = document.getElementById("agents-split-sash");
-    const stageMount = document.getElementById("agents-stage-mount");
-    if (agSplitSash && stageMount) {
-      const leftP = document.getElementById("agents-pane-left");
-      const rightP = document.getElementById("agents-pane-right");
-      agSplitSash.onmousedown = (e) => {
-        e.preventDefault();
-        agSplitSash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-v");
-        const onMove = (ev) => {
-          const rect = stageMount.getBoundingClientRect();
-          if (rect.width < 320) return;
+    if (agSplitSash) {
+      bindSashResize(agSplitSash, "v", () => ({
+        onMove(ev) {
+          const sm = document.getElementById("agents-stage-mount");
+          if (!sm) return;
+          const rect = sm.getBoundingClientRect();
+          if (rect.width < 280) return;
           const r = Math.max(0.15, Math.min(0.85, (ev.clientX - rect.left) / rect.width));
           S.agentsSplitRatio = r;
-          if (leftP) leftP.style.flex = `${r} 1 0%`;
-          if (rightP) rightP.style.flex = `${1 - r} 1 0%`;
-          syncLiveWebviewBounds();
-        };
-        const onUp = () => {
-          agSplitSash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-v");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+          const lp = document.getElementById("agents-pane-left");
+          const rp = document.getElementById("agents-pane-right");
+          if (lp) lp.style.flex = `${r} 1 0%`;
+          if (rp) rp.style.flex = `${1 - r} 1 0%`;
+          scheduleSashWebviewAndTermSync();
+        }
+      }));
       agSplitSash.ondblclick = () => {
         S.agentsSplitRatio = 0.5;
-        if (leftP) leftP.style.flex = "0.5 1 0%";
-        if (rightP) rightP.style.flex = "0.5 1 0%";
+        const lp = document.getElementById("agents-pane-left");
+        const rp = document.getElementById("agents-pane-right");
+        if (lp) lp.style.flex = "0.5 1 0%";
+        if (rp) rp.style.flex = "0.5 1 0%";
         syncLiveWebviewBounds();
       };
     }
@@ -5542,40 +5657,34 @@
     // Resizable Split Editor Group vertical sashes
     eg.querySelectorAll(".editor-group-sash").forEach(sash => {
       const idx = Number(sash.dataset.gsash);
-      sash.onmousedown = (e) => {
-        e.preventDefault();
-        const leftEl = eg.querySelector(`.editor-group[data-gidx="${idx}"]`);
-        const rightEl = eg.querySelector(`.editor-group[data-gidx="${idx + 1}"]`);
+      bindSashResize(sash, "v", (e) => {
+        const leftEl0 = eg.querySelector(`.editor-group[data-gidx="${idx}"]`);
+        const rightEl0 = eg.querySelector(`.editor-group[data-gidx="${idx + 1}"]`);
         const gL = S.groups[idx], gR = S.groups[idx + 1];
-        if (!leftEl || !rightEl || !gL || !gR) return;
-        sash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-v");
+        if (!leftEl0 || !rightEl0 || !gL || !gR) return null;
         const startX = e.clientX;
-        const wL0 = leftEl.getBoundingClientRect().width;
-        const wR0 = rightEl.getBoundingClientRect().width;
+        const wL0 = leftEl0.getBoundingClientRect().width;
+        const wR0 = rightEl0.getBoundingClientRect().width;
         const totalPx = wL0 + wR0;
         const totalFlex = (typeof gL.flex === "number" ? gL.flex : 1) + (typeof gR.flex === "number" ? gR.flex : 1);
-
-        const onMove = (ev) => {
-          if (totalPx < 240) return;
-          const nextWL = Math.max(120, Math.min(totalPx - 120, wL0 + (ev.clientX - startX)));
-          const rL = nextWL / totalPx;
-          gL.flex = Number((totalFlex * rL).toFixed(4));
-          gR.flex = Number((totalFlex * (1 - rL)).toFixed(4));
-          leftEl.style.flex = `${gL.flex} 1 0%`;
-          rightEl.style.flex = `${gR.flex} 1 0%`;
-          syncLiveWebviewBounds();
+        return {
+          onMove(ev) {
+            if (totalPx < 240) return;
+            const nextWL = Math.max(120, Math.min(totalPx - 120, wL0 + (ev.clientX - startX)));
+            const rL = nextWL / totalPx;
+            gL.flex = Number((totalFlex * rL).toFixed(4));
+            gR.flex = Number((totalFlex * (1 - rL)).toFixed(4));
+            const curLeft = document.querySelector(`#editor-groups-mount .editor-group[data-gidx="${idx}"]`);
+            const curRight = document.querySelector(`#editor-groups-mount .editor-group[data-gidx="${idx + 1}"]`);
+            if (curLeft) curLeft.style.flex = `${gL.flex} 1 0%`;
+            if (curRight) curRight.style.flex = `${gR.flex} 1 0%`;
+            scheduleSashWebviewAndTermSync();
+          },
+          onEnd() {
+            if (window.LCodeEditor && window.LCodeEditor.onThemeChanged && S.theme) window.LCodeEditor.onThemeChanged(S.theme);
+          }
         };
-        const onUp = () => {
-          sash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-v");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          if (window.LCodeEditor && window.LCodeEditor.onThemeChanged && S.theme) window.LCodeEditor.onThemeChanged(S.theme);
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+      });
       sash.ondblclick = () => {
         const leftEl = eg.querySelector(`.editor-group[data-gidx="${idx}"]`);
         const rightEl = eg.querySelector(`.editor-group[data-gidx="${idx + 1}"]`);
@@ -5984,10 +6093,7 @@
       const defA = parseFloat(prevPane.dataset.defaultWeight || "1");
       const defB = parseFloat(nextPane.dataset.defaultWeight || "1");
 
-      sash.onmousedown = (e) => {
-        e.preventDefault();
-        sash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-h");
+      bindSashResize(sash, "h", (e) => {
         const startY = e.clientY;
         const hA0 = prevPane.getBoundingClientRect().height;
         const hB0 = nextPane.getBoundingClientRect().height;
@@ -5995,25 +6101,21 @@
         const wA0 = typeof S.paneWeights[keyA] === "number" ? S.paneWeights[keyA] : defA;
         const wB0 = typeof S.paneWeights[keyB] === "number" ? S.paneWeights[keyB] : defB;
         const totalW = wA0 + wB0;
-
-        const onMove = (ev) => {
-          if (totalPx < 96) return;
-          const nextHA = Math.max(46, Math.min(totalPx - 46, hA0 + (ev.clientY - startY)));
-          const rA = nextHA / totalPx;
-          S.paneWeights[keyA] = Number((totalW * rA).toFixed(4));
-          S.paneWeights[keyB] = Number((totalW * (1 - rA)).toFixed(4));
-          prevPane.style.flex = `${S.paneWeights[keyA]} 1 0%`;
-          nextPane.style.flex = `${S.paneWeights[keyB]} 1 0%`;
+        return {
+          onMove(ev) {
+            if (totalPx < 96) return;
+            const nextHA = Math.max(46, Math.min(totalPx - 46, hA0 + (ev.clientY - startY)));
+            const rA = nextHA / totalPx;
+            S.paneWeights[keyA] = Number((totalW * rA).toFixed(4));
+            S.paneWeights[keyB] = Number((totalW * (1 - rA)).toFixed(4));
+            const curA = container.querySelector(`[data-pane-id="${CSS.escape(keyA)}"]`) || prevPane;
+            const curB = container.querySelector(`[data-pane-id="${CSS.escape(keyB)}"]`) || nextPane;
+            if (curA) curA.style.flex = `${S.paneWeights[keyA]} 1 0%`;
+            if (curB) curB.style.flex = `${S.paneWeights[keyB]} 1 0%`;
+            scheduleSashWebviewAndTermSync();
+          }
         };
-        const onUp = () => {
-          sash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-h");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+      });
       sash.ondblclick = () => {
         S.paneWeights[keyA] = defA;
         S.paneWeights[keyB] = defB;
@@ -6027,35 +6129,27 @@
     const splitSash = document.getElementById("term-split-sash");
     const panesWrap = document.getElementById("terminal-panes-wrap");
     if (splitSash && panesWrap) {
-      const leftH = document.getElementById("terminal-host");
-      const rightH = document.getElementById("terminal-split-host");
-      splitSash.onmousedown = (e) => {
-        e.preventDefault();
-        splitSash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-v");
-        const onMove = (ev) => {
-          const rect = panesWrap.getBoundingClientRect();
+      bindSashResize(splitSash, "v", () => ({
+        onMove(ev) {
+          const pw = document.getElementById("terminal-panes-wrap");
+          if (!pw) return;
+          const rect = pw.getBoundingClientRect();
           if (rect.width < 180) return;
           const r = Math.max(0.15, Math.min(0.85, (ev.clientX - rect.left) / rect.width));
           S.termSplitRatio = r;
-          if (leftH) leftH.style.flex = `${r} 1 0%`;
-          if (rightH) rightH.style.flex = `${1 - r} 1 0%`;
-          if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
-        };
-        const onUp = () => {
-          splitSash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-v");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+          const lh = document.getElementById("terminal-host");
+          const rh = document.getElementById("terminal-split-host");
+          if (lh) lh.style.flex = `${r} 1 0%`;
+          if (rh) rh.style.flex = `${1 - r} 1 0%`;
+          scheduleSashWebviewAndTermSync();
+        }
+      }));
       splitSash.ondblclick = () => {
         S.termSplitRatio = 0.5;
-        if (leftH) leftH.style.flex = "0.5 1 0%";
-        if (rightH) rightH.style.flex = "0.5 1 0%";
+        const lh = document.getElementById("terminal-host");
+        const rh = document.getElementById("terminal-split-host");
+        if (lh) lh.style.flex = "0.5 1 0%";
+        if (rh) rh.style.flex = "0.5 1 0%";
         if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
       };
     }
@@ -6063,29 +6157,21 @@
     const tabsSash = document.getElementById("term-tabs-sash");
     const tabsBar = document.getElementById("term-tabs-sidebar");
     if (tabsSash && tabsBar) {
-      tabsSash.onmousedown = (e) => {
-        e.preventDefault();
-        tabsSash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-v");
+      bindSashResize(tabsSash, "v", (e) => {
         const startX = e.clientX, startW = S.termTabsWidth;
-        const onMove = (ev) => {
-          S.termTabsWidth = Math.max(96, Math.min(380, startW - (ev.clientX - startX)));
-          tabsBar.style.width = S.termTabsWidth + "px";
-          if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
+        return {
+          onMove(ev) {
+            S.termTabsWidth = Math.max(96, Math.min(380, startW - (ev.clientX - startX)));
+            const tb = document.getElementById("term-tabs-sidebar");
+            if (tb) tb.style.width = S.termTabsWidth + "px";
+            scheduleSashWebviewAndTermSync();
+          }
         };
-        const onUp = () => {
-          tabsSash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-v");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+      });
       tabsSash.ondblclick = () => {
         S.termTabsWidth = 150;
-        tabsBar.style.width = "150px";
+        const tb = document.getElementById("term-tabs-sidebar");
+        if (tb) tb.style.width = "150px";
         if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
       };
     }
@@ -6181,6 +6267,8 @@
 
     const ccAgentHub = document.getElementById("cc-agent-hub");
     if (ccAgentHub) {
+      ccAgentHub.onmouseenter = () => { setTimeout(syncNativeTitlebarHitRegions, 190); };
+      ccAgentHub.onmouseleave = () => { setTimeout(syncNativeTitlebarHitRegions, 190); };
       ccAgentHub.onclick = (e) => {
         e.stopPropagation();
         execCommand(S.agentsWindowMode ? "workbench.action.focusEditorWindow" : "workbench.action.openAgentsWindow");
@@ -6253,7 +6341,7 @@
     const titleBarEl = document.getElementById("wb-titlebar");
     if (titleBarEl) {
       titleBarEl.onmousedown = (e) => {
-        if (!IS_NATIVE_MAC_WINDOW || e.button !== 0) return;
+        if (!IS_NATIVE_MAC_WINDOW || e.button !== 0 || tbRegionsSynced) return;
         if (e.target.closest(".cc-nav-btn, .cc-search, .cc-agent-hub-btn, .tb-btn, .menubar, .menu-dropdown, .ctx-menu, button, input, a")) return;
         e.preventDefault();
         try {
@@ -6609,105 +6697,119 @@
 
     const sbSash = document.getElementById("sidebar-sash");
     if (sbSash) {
-      sbSash.onmousedown = (e) => {
-        e.preventDefault();
-        sbSash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-v");
-        const startX = e.clientX, startW = S.sidebarWidth;
-        const onMove = (ev) => {
-          const rawW = startW + (ev.clientX - startX);
-          if (rawW < 85) {
-            S.sidebarVisible = false;
-            onUp();
-            renderWorkbench();
-            return;
+      bindSashResize(sbSash, "v", (e) => {
+        const startX = e.clientX;
+        const startW = S.sidebarWidth;
+        return {
+          onMove(ev) {
+            const rawW = startW + (ev.clientX - startX);
+            if (rawW < 80) {
+              if (S.sidebarVisible) {
+                S.sidebarVisible = false;
+                renderWorkbench();
+              }
+              return;
+            }
+            const maxSbW = Math.max(320, window.innerWidth - (S.activityBarVisible ? 48 : 0) - (S.auxVisible ? S.auxWidth : 0) - 80);
+            const nextW = Math.max(150, Math.min(maxSbW, rawW));
+            if (!S.sidebarVisible) {
+              if (rawW < 115) return;
+              S.sidebarVisible = true;
+              S.sidebarWidth = nextW;
+              renderWorkbench();
+              const ns = document.getElementById("sidebar-sash");
+              if (ns) ns.classList.add("dragging");
+              return;
+            }
+            S.sidebarWidth = nextW;
+            const sb = document.getElementById("wb-sidebar");
+            if (sb) sb.style.width = S.sidebarWidth + "px";
+            scheduleSashWebviewAndTermSync();
           }
-          const maxSbW = Math.max(320, window.innerWidth - (S.activityBarVisible ? 48 : 0) - (S.auxVisible ? S.auxWidth : 0) - 80);
-          S.sidebarWidth = Math.max(150, Math.min(maxSbW, rawW));
-          const sb = document.getElementById("wb-sidebar");
-          if (sb) sb.style.width = S.sidebarWidth + "px";
-          syncLiveWebviewBounds();
         };
-        const onUp = () => {
-          sbSash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-v");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+      });
       sbSash.ondblclick = () => {
         S.sidebarWidth = 260;
         const sb = document.getElementById("wb-sidebar");
         if (sb) sb.style.width = "260px";
+        syncLiveWebviewBounds();
       };
     }
 
     const auxSash = document.getElementById("aux-sash");
     if (auxSash) {
-      auxSash.onmousedown = (e) => {
-        e.preventDefault();
-        auxSash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-v");
-        const startX = e.clientX, startW = S.auxWidth;
-        const onMove = (ev) => {
-          const rawAuxW = startW - (ev.clientX - startX);
-          if (rawAuxW < 85) {
-            S.auxVisible = false;
-            onUp();
-            renderWorkbench();
-            return;
+      bindSashResize(auxSash, "v", (e) => {
+        const startX = e.clientX;
+        const startW = S.auxWidth;
+        return {
+          onMove(ev) {
+            const rawAuxW = startW - (ev.clientX - startX);
+            if (rawAuxW < 80) {
+              if (S.auxVisible) {
+                S.auxVisible = false;
+                renderWorkbench();
+              }
+              return;
+            }
+            const maxAuxW = Math.max(320, window.innerWidth - (S.activityBarVisible ? 48 : 0) - (S.sidebarVisible ? S.sidebarWidth : 0) - 80);
+            const nextW = Math.max(180, Math.min(maxAuxW, rawAuxW));
+            if (!S.auxVisible) {
+              if (rawAuxW < 120) return;
+              S.auxVisible = true;
+              S.auxWidth = nextW;
+              renderWorkbench();
+              const ns = document.getElementById("aux-sash");
+              if (ns) ns.classList.add("dragging");
+              return;
+            }
+            S.auxWidth = nextW;
+            const ab = document.getElementById("wb-auxbar");
+            if (ab) ab.style.width = S.auxWidth + "px";
+            scheduleSashWebviewAndTermSync();
           }
-          const maxAuxW = Math.max(320, window.innerWidth - (S.activityBarVisible ? 48 : 0) - (S.sidebarVisible ? S.sidebarWidth : 0) - 80);
-          S.auxWidth = Math.max(180, Math.min(maxAuxW, rawAuxW));
-          const ab = document.getElementById("wb-auxbar");
-          if (ab) ab.style.width = S.auxWidth + "px";
-          syncLiveWebviewBounds();
         };
-        const onUp = () => {
-          auxSash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-v");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+      });
       auxSash.ondblclick = () => {
         S.auxWidth = 310;
         const ab = document.getElementById("wb-auxbar");
         if (ab) ab.style.width = "310px";
+        syncLiveWebviewBounds();
       };
     }
 
     const pSash = document.getElementById("panel-sash");
     if (pSash) {
-      pSash.onmousedown = (e) => {
-        e.preventDefault();
-        pSash.classList.add("dragging");
-        document.body.classList.add("sash-dragging-h");
-        const startY = e.clientY, startH = S.panelHeight;
-        const onMove = (ev) => {
-          S.panelMaximized = false;
-          S.panelHeight = Math.max(95, Math.min(window.innerHeight - 120, startH - (ev.clientY - startY)));
-          const p = document.querySelector(".wb-panel");
-          if (p) p.style.height = S.panelHeight + "px";
-          if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
-          syncLiveWebviewBounds();
+      bindSashResize(pSash, "h", (e) => {
+        const startY = e.clientY;
+        const startH = S.panelHeight;
+        return {
+          onMove(ev) {
+            S.panelMaximized = false;
+            const rawH = startH - (ev.clientY - startY);
+            if (rawH < 55) {
+              if (S.panelVisible) {
+                S.panelVisible = false;
+                renderWorkbench();
+              }
+              return;
+            }
+            const nextH = Math.max(95, Math.min(window.innerHeight - 120, rawH));
+            if (!S.panelVisible) {
+              if (rawH < 95) return;
+              S.panelVisible = true;
+              S.panelHeight = nextH;
+              renderWorkbench();
+              const ns = document.getElementById("panel-sash");
+              if (ns) ns.classList.add("dragging");
+              return;
+            }
+            S.panelHeight = nextH;
+            const p = document.querySelector(".wb-panel");
+            if (p) p.style.height = S.panelHeight + "px";
+            scheduleSashWebviewAndTermSync();
+          }
         };
-        const onUp = () => {
-          pSash.classList.remove("dragging");
-          document.body.classList.remove("sash-dragging-h");
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          if (window.LCodeTerminal && window.LCodeTerminal.fit) window.LCodeTerminal.fit();
-        };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      };
+      });
       pSash.ondblclick = () => {
         S.panelHeight = 228;
         const p = document.querySelector(".wb-panel");
@@ -7626,21 +7728,16 @@
 
     function cleanupDrag() {
       if (!drag) return;
+      isItemDragging = false;
       if (drag.el) drag.el.classList.remove("wb-dnd-source-dim");
       document.body.classList.remove("wb-is-dragging");
       const layer = document.getElementById("wb-dnd-layer");
       if (layer) layer.innerHTML = "";
-      const wvRoot = document.getElementById("lcode-persistent-webviews");
-      if (wvRoot) {
-        wvRoot.querySelectorAll("iframe").forEach(ifr => {
-          const hasModal = !!(S.modalDialog || S.quickInput || S.ctxMenu || S.settingsModalOpen || S.openMenuIdx >= 0 || (S.copilot && S.copilot.popover));
-          ifr.style.pointerEvents = hasModal ? "none" : "auto";
-        });
-      }
       window.removeEventListener("mousemove", onMove, true);
       window.removeEventListener("mouseup", onUp, true);
       window.removeEventListener("keydown", onEsc, true);
       drag = null;
+      syncLiveWebviewBounds();
     }
 
     function onEsc(e) {
@@ -7805,17 +7902,21 @@
 
     function onMove(ev) {
       if (!drag) return;
+      if (typeof ev.buttons === "number" && (ev.buttons & 1) === 0) {
+        onUp();
+        return;
+      }
       const dist = Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY);
       if (!drag.active) {
-        if (dist < 6) return;
+        if (dist < 4) return;
         drag.active = true;
+        isItemDragging = true;
         if (window.getSelection) {
           try { window.getSelection().removeAllRanges(); } catch (_) {}
         }
         if (drag.el) drag.el.classList.add("wb-dnd-source-dim");
         document.body.classList.add("wb-is-dragging");
-        const wvRoot = document.getElementById("lcode-persistent-webviews");
-        if (wvRoot) wvRoot.querySelectorAll("iframe").forEach(ifr => { ifr.style.pointerEvents = "none"; });
+        syncLiveWebviewBounds();
       }
       ev.preventDefault();
       drag.target = evaluateDropTarget(ev.clientX, ev.clientY);

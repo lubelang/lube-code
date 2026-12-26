@@ -503,30 +503,49 @@ html.font-aliasing-none, html.font-aliasing-none body {
   flex-shrink: 0;
 }
 
-body.sash-dragging-v, body.sash-dragging-v * { cursor: col-resize !important; user-select: none !important; }
-body.sash-dragging-h, body.sash-dragging-h * { cursor: row-resize !important; user-select: none !important; }
+body.sash-dragging-v, body.sash-dragging-v * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
+body.sash-dragging-h, body.sash-dragging-h * { cursor: row-resize !important; user-select: none !important; -webkit-user-select: none !important; }
 body.sash-dragging-v #lcode-persistent-webviews,
-body.sash-dragging-h #lcode-persistent-webviews {
+body.sash-dragging-h #lcode-persistent-webviews,
+body.wb-is-dragging #lcode-persistent-webviews,
+body.sash-dragging-v #lcode-persistent-webviews iframe,
+body.sash-dragging-h #lcode-persistent-webviews iframe,
+body.wb-is-dragging #lcode-persistent-webviews iframe,
+body.sash-dragging-v iframe,
+body.sash-dragging-h iframe,
+body.wb-is-dragging iframe {
   pointer-events: none !important;
 }
 
+#wb-sash-drag-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  background: transparent;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
 .sash-v {
-  width: 6px;
-  min-width: 6px;
-  margin-left: -3px;
-  margin-right: -3px;
+  width: 8px;
+  min-width: 8px;
+  margin-left: -4px;
+  margin-right: -4px;
   cursor: col-resize;
   z-index: 65;
   position: relative;
   flex-shrink: 0;
   background: transparent;
+  touch-action: none;
 }
 .sash-v::after {
   content: "";
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 2px;
+  left: 3px;
   width: 2px;
   background: transparent;
   transition: background 0.08s ease;
