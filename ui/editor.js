@@ -56,12 +56,36 @@
   }
 
   let cachedCharW = 0;
+  let cachedCharKey = "";
   function measureCharWidth(fontSize) {
+    const settings = (window.LCODE_STATE && window.LCODE_STATE.settings) || {};
+    const fam = settings["editor.fontFamily"] || "Menlo, Monaco, 'Courier New', monospace";
+    const weight = settings["editor.fontWeight"] || "normal";
+    const aliasing = settings["workbench.fontAliasing"] || "auto";
+    const key = `${fontSize}|${weight}|${fam}|${aliasing}`;
+    if (cachedCharW > 0 && cachedCharKey === key) return cachedCharW;
+
+    try {
+      if (document && document.body) {
+        const probe = document.createElement("span");
+        probe.style.cssText = `position:fixed;left:-9999px;top:-9999px;visibility:hidden;white-space:pre;font-family:${fam};font-size:${fontSize}px;font-weight:${weight};font-variant-ligatures:none;`;
+        probe.textContent = "MMMMMMMMMMMMMMMMMMMM";
+        document.body.appendChild(probe);
+        const w = probe.getBoundingClientRect().width / 20;
+        probe.remove();
+        if (w > 2) {
+          cachedCharW = w;
+          cachedCharKey = key;
+          return cachedCharW;
+        }
+      }
+    } catch (_) {}
+
     const c = document.createElement("canvas");
     const ctx = c.getContext("2d");
-    const fam = (window.LCODE_STATE && window.LCODE_STATE.settings["editor.fontFamily"]) || "'SF Mono', Menlo, Monaco, monospace";
-    ctx.font = `${fontSize}px ${fam}`;
+    ctx.font = `${weight} ${fontSize}px ${fam}`;
     cachedCharW = ctx.measureText("MMMMMMMMMM").width / 10;
+    cachedCharKey = key;
     return cachedCharW || 7.8;
   }
 

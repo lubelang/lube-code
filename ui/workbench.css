@@ -1,25 +1,26 @@
 :root {
   --vscode-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe WPC", "Segoe UI", system-ui, sans-serif;
-  --vscode-mono: "SF Mono", Menlo, Monaco, "Cascadia Code", Consolas, monospace;
+  --vscode-mono: Menlo, Monaco, "Courier New", monospace;
   --editor-font-size: 13px;
+  --editor-font-weight: 400;
   --editor-line-height: 20px;
   --zoom-scale: 1;
 
   --titleBar-activeBackground: #181818;
-  --titleBar-activeForeground: #cccccc;
+  --titleBar-activeForeground: #dadada;
   --titleBar-border: #2b2b2b;
   --activityBar-background: #181818;
-  --activityBar-foreground: #d7d7d7;
-  --activityBar-inactiveForeground: #868686;
+  --activityBar-foreground: #e0e0e0;
+  --activityBar-inactiveForeground: #8f8f8f;
   --activityBar-border: #2b2b2b;
   --activityBar-activeBorder: #0078d4;
   --activityBarBadge-background: #0078d4;
   --activityBarBadge-foreground: #ffffff;
   --sideBar-background: #181818;
-  --sideBar-foreground: #cccccc;
+  --sideBar-foreground: #d4d4d4;
   --sideBar-border: #2b2b2b;
   --sideBarSectionHeader-background: #181818;
-  --sideBarSectionHeader-foreground: #cccccc;
+  --sideBarSectionHeader-foreground: #dadada;
   --sideBarSectionHeader-border: #2b2b2b;
   --editorGroupHeader-tabsBackground: #181818;
   --editorGroupHeader-tabsBorder: #2b2b2b;
@@ -27,14 +28,14 @@
   --tab-activeForeground: #ffffff;
   --tab-activeBorderTop: #0078d4;
   --tab-inactiveBackground: #181818;
-  --tab-inactiveForeground: #9d9d9d;
+  --tab-inactiveForeground: #adadad;
   --tab-border: #2b2b2b;
   --breadcrumb-background: #1f1f1f;
-  --breadcrumb-foreground: #a9a9a9;
+  --breadcrumb-foreground: #b5b5b5;
   --editor-background: #1f1f1f;
-  --editor-foreground: #cccccc;
-  --editorLineNumber-foreground: #6e7681;
-  --editorLineNumber-activeForeground: #cccccc;
+  --editor-foreground: #d4d4d4;
+  --editorLineNumber-foreground: #858585;
+  --editorLineNumber-activeForeground: #e6e6e6;
   --editorCursor-foreground: #aeafad;
   --editor-selectionBackground: #264f78;
   --editor-lineHighlightBackground: #282828;
@@ -52,12 +53,12 @@
   --panel-background: #181818;
   --panel-border: #2b2b2b;
   --panelTitle-activeBorder: #0078d4;
-  --panelTitle-activeForeground: #cccccc;
-  --panelTitle-inactiveForeground: #9d9d9d;
+  --panelTitle-activeForeground: #e7e7e7;
+  --panelTitle-inactiveForeground: #a8a8a8;
   --terminal-background: #181818;
-  --terminal-foreground: #cccccc;
+  --terminal-foreground: #d4d4d4;
   --statusBar-background: #181818;
-  --statusBar-foreground: #cccccc;
+  --statusBar-foreground: #d4d4d4;
   --statusBar-border: #2b2b2b;
   --statusBarItem-remoteBackground: #0078d4;
   --statusBarItem-remoteForeground: #ffffff;
@@ -65,15 +66,15 @@
   --button-background: #0078d4;
   --button-foreground: #ffffff;
   --input-background: #313131;
-  --input-foreground: #cccccc;
+  --input-foreground: #dedede;
   --input-border: #3c3c3c;
   --quickInput-background: #222222;
-  --quickInput-foreground: #cccccc;
+  --quickInput-foreground: #dedede;
   --list-activeSelectionBackground: #04395e;
   --list-activeSelectionForeground: #ffffff;
   --list-hoverBackground: #2a2d2e;
   --menu-background: #1f1f1f;
-  --menu-foreground: #cccccc;
+  --menu-foreground: #dadada;
   --menu-border: #454545;
   --menu-selectionBackground: #0078d4;
   --menu-selectionForeground: #ffffff;
@@ -101,8 +102,29 @@ html, body {
   color: var(--editor-foreground);
   font-family: var(--vscode-font);
   font-size: 13px;
+  line-height: 1.4;
   user-select: none;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: auto;
+}
+/* Exact VS Code .monaco-workbench.mac.monaco-font-aliasing-* behavior:
+   CoreText stem dilation (`auto`) on 1x external monitors (e.g. 5120x1440 / 1920x1080) for crisp full stems,
+   and `antialiased` only on >=2x Retina displays unless overridden via `workbench.fontAliasing`. */
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 192dpi) {
+  html.font-aliasing-auto, html.font-aliasing-auto body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+html.font-aliasing-default, html.font-aliasing-default body {
+  -webkit-font-smoothing: auto;
+}
+html.font-aliasing-antialiased, html.font-aliasing-antialiased body {
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+html.font-aliasing-none, html.font-aliasing-none body {
+  -webkit-font-smoothing: none;
 }
 #workbench {
   position: fixed;
@@ -136,7 +158,7 @@ html, body {
   background: var(--titleBar-activeBackground);
   color: var(--titleBar-activeForeground);
   border-bottom: 1px solid var(--titleBar-border, var(--sideBar-border));
-  font-size: 12px;
+  font-size: 12.5px;
   position: relative;
   z-index: 200;
 }
@@ -485,7 +507,7 @@ body.sash-dragging-h #lcode-persistent-webviews {
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  font-weight: 400;
+  font-weight: 500;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--sideBar-foreground);
@@ -533,6 +555,7 @@ body.sash-dragging-h #lcode-persistent-webviews {
 
 .tree-row {
   height: 22px;
+  line-height: 22px;
   display: flex;
   align-items: center;
   padding-right: 10px;
@@ -749,12 +772,11 @@ body.sash-dragging-h #lcode-persistent-webviews {
   align-items: center;
   gap: 4px;
   background: var(--breadcrumb-background, var(--editor-background));
-  color: var(--editor-foreground);
-  font-size: 12px;
-  -webkit-font-smoothing: antialiased;
+  color: var(--breadcrumb-foreground, var(--editor-foreground));
+  font-size: 12.5px;
 }
-.bc-sep { opacity: 0.7; display: inline-flex; align-items: center; }
-.bc-item { opacity: 0.9; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.bc-sep { opacity: 0.75; display: inline-flex; align-items: center; }
+.bc-item { opacity: 0.96; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .bc-item:hover { opacity: 1; color: #ffffff; }
 .vs-light .bc-item:hover { color: #000000; }
 
@@ -1457,7 +1479,10 @@ body.sash-dragging-h #lcode-persistent-webviews {
   color: var(--editor-foreground);
   font-family: var(--vscode-mono);
   font-size: var(--editor-font-size, 13px);
+  font-weight: var(--editor-font-weight, 400);
   line-height: var(--editor-line-height, 20px);
+  font-variant-ligatures: none;
+  -webkit-text-size-adjust: 100%;
   overflow: hidden;
 }
 .lce-scroller {
@@ -1494,7 +1519,9 @@ body.sash-dragging-h #lcode-persistent-webviews {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding-right: 4px;
+  padding-right: 6px;
+  font-size: 12px;
+  font-feature-settings: "tnum";
   color: var(--editorLineNumber-foreground);
   background: var(--editor-background);
   user-select: none;

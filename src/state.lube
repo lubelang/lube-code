@@ -22,12 +22,14 @@ fn default_settings(): Object {
   return {
     "workbench.colorTheme": "Default Dark Modern",
     "workbench.iconTheme": "vs-seti",
+    "workbench.fontAliasing": "auto",
     "workbench.sideBar.location": "left",
     "workbench.statusBar.visible": true,
     "workbench.activityBar.location": "default",
     "workbench.startupEditor": "welcomePage",
     "editor.fontSize": 13,
-    "editor.fontFamily": "'SF Mono', Menlo, Monaco, 'Cascadia Code', Consolas, monospace",
+    "editor.fontFamily": "Menlo, Monaco, 'Courier New', monospace",
+    "editor.fontWeight": "normal",
     "editor.lineHeight": 20,
     "editor.tabSize": 2,
     "editor.insertSpaces": true,
@@ -43,8 +45,8 @@ fn default_settings(): Object {
     "files.autoSave": "off",
     "files.autoSaveDelay": 1000,
     "files.exclude": {"**/.git": true, "**/.DS_Store": true},
-    "terminal.integrated.fontSize": 12,
-    "terminal.integrated.fontFamily": "'SF Mono', Menlo, Monaco, monospace",
+    "terminal.integrated.fontSize": 12.5,
+    "terminal.integrated.fontFamily": "Menlo, Monaco, 'Courier New', monospace",
     "terminal.integrated.defaultProfile.osx": "zsh",
     "terminal.integrated.scrollback": 5000,
     "lube.path": "/Volumes/1tb_External/dev/lube/lube"
@@ -59,12 +61,24 @@ fn load_user_settings(): Object {
     return base
   }
   mut merged = base
+  mut migrated = false
   try {
     imut parsed = lcode_os.json_parse(read_file(p), {})
     if type(parsed) == "Object" {
       for k, v in parsed { merged[k] = v }
+      if str(get(merged, "editor.fontFamily", "")).starts_with("'SF Mono'") {
+        merged["editor.fontFamily"] = "Menlo, Monaco, 'Courier New', monospace"
+        migrated = true
+      }
+      if str(get(merged, "terminal.integrated.fontFamily", "")).starts_with("'SF Mono'") {
+        merged["terminal.integrated.fontFamily"] = "Menlo, Monaco, 'Courier New', monospace"
+        migrated = true
+      }
     }
   } catch _ {}
+  if migrated {
+    try { save_user_settings(merged) } catch _ {}
+  }
   return merged
 }
 

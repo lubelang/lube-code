@@ -230,8 +230,15 @@
   function applySettings(settings) {
     S.settings = Object.assign({}, S.settings, settings || {});
     const root = document.documentElement;
+    const monoFam = S.settings["editor.fontFamily"] || "Menlo, Monaco, 'Courier New', monospace";
+    const fontWeight = S.settings["editor.fontWeight"] || "400";
+    const aliasing = S.settings["workbench.fontAliasing"] || "auto";
+    root.style.setProperty("--vscode-mono", monoFam);
+    root.style.setProperty("--editor-font-weight", String(fontWeight === "normal" ? "400" : fontWeight));
     root.style.setProperty("--editor-font-size", (S.settings["editor.fontSize"] || 13) + "px");
     root.style.setProperty("--editor-line-height", (S.settings["editor.lineHeight"] || 20) + "px");
+    root.classList.remove("font-aliasing-auto", "font-aliasing-default", "font-aliasing-antialiased", "font-aliasing-none");
+    root.classList.add("font-aliasing-" + (["auto", "default", "antialiased", "none"].includes(aliasing) ? aliasing : "auto"));
   }
 
   function activeGroup() { return S.groups[S.activeGroupIdx] || S.groups[0]; }

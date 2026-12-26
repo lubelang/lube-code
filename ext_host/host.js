@@ -803,8 +803,15 @@ function instrumentWebviewHtml(viewId, rawHtml, isDark, themeColors) {
   --vscode-font-size: 13px;
   --vscode-chat-font-size: 13px;
   --vscode-chat-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
-  --vscode-editor-font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --vscode-editor-font-family: Menlo, Monaco, "Courier New", monospace;
   --vscode-editor-font-size: 13px;
+  -webkit-font-smoothing: auto;
+}
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 192dpi) {
+  :root, html, body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 }
 </style>
 <script>

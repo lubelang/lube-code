@@ -72,7 +72,7 @@ ifeq ($(UNAME),Darwin)
 		'if [ "$$SYNC" = "1" ]; then' \
 		'  exec "$$APP_BIN" "$$@"' \
 		'fi' \
-		'nohup "$$APP_BIN" "$$@" >/dev/null 2>&1 &' \
+		'nohup "$$APP_BIN" "$$@" </dev/null >/dev/null 2>&1 &' \
 		'exit 0' \
 		> "$(APP_BUNDLE)/Contents/Resources/app/bin/lcode"
 	chmod +x "$(APP_BUNDLE)/Contents/Resources/app/bin/lcode"
