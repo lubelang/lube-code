@@ -5,10 +5,17 @@
   let reqSeq = 1;
   const pending = new Map();
 
+  const IS_EMPTY_WINDOW_BOOT = (() => {
+    try { return new URLSearchParams(location.search).get("empty") === "1"; } catch (_) { return false; }
+  })();
+
   const S = {
     version: "0.1.0",
     workspace: "",
-    workspaceName: (() => { try { return localStorage.getItem("lcode_cached_wsname") || "workspace"; } catch (_) { return "workspace"; } })(),
+    workspaceName: (() => {
+      if (IS_EMPTY_WINDOW_BOOT) return "";
+      try { return localStorage.getItem("lcode_cached_wsname") || ""; } catch (_) { return ""; }
+    })(),
     settings: {},
     keybindings: [],
     recent: [],
@@ -73,11 +80,12 @@
     navIdx: -1,
 
     groups: [
-      { id: 0, tabs: [{ id: "welcome", kind: "welcome", title: "Welcome", path: "", dirty: false }], activeTabId: "welcome" }
+      { id: 0, tabs: [], activeTabId: "" }
     ],
     activeGroupIdx: 0,
     buffers: {},
     savedBufferMeta: {},
+    emptyWindow: IS_EMPTY_WINDOW_BOOT,
     restoringSession: true,
 
     searchQuery: "",
@@ -755,7 +763,7 @@
       case "workbench.action.bringAllToFront": await rpc("window.action", { action: "front" }); break;
       case "workbench.action.newWindow": {
         const r = await rpc("window.newWindow");
-        if (r && r.webOnly) window.open(location.origin + "/", "_blank");
+        if (r && r.webOnly) window.open(location.origin + "/?empty=1", "_blank");
         break;
       }
       case "workbench.action.closeWindow": {
@@ -1291,7 +1299,7 @@
             <div class="cc-search">
               <div class="cc-search-main" id="cc-trigger" title="Search files by name (⌘P) or type > for commands (⇧⌘P)">
                 <span style="opacity:0.75;display:inline-flex">${I.searchSm}</span>
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(S.workspaceName)}</span>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(S.workspace ? S.workspaceName : "Lube Code")}</span>
               </div>
               <div class="cc-chat-cluster">
                 <span class="cc-chat-btn" id="cc-chat-toggle" title="Toggle Chat (⌃⌘I)">${chatIconSm}</span>
@@ -2604,6 +2612,34 @@
     }
 
     if (S.activeActivity === "explorer") {
+      if (!S.workspace) {
+        return `
+          <div class="sb-title">
+            <span>Explorer</span>
+            <div class="sb-actions">
+              <span class="icon-btn" id="btn-explorer-more" title="Views and More Actions...">${I.ellipsis}</span>
+            </div>
+          </div>
+          <div class="sb-section-hdr no-top-border">
+            <span class="left">${I.chevronDown} <span>NO FOLDER OPENED</span></span>
+          </div>
+          <div class="sb-pane-pad" style="padding:12px 20px 16px;gap:12px;font-size:13px;line-height:1.45">
+            <div style="opacity:0.88">You have not yet opened a folder.</div>
+            <button class="vs-btn" style="width:100%" data-cmd="workbench.action.files.openFolder">Open Folder</button>
+            <div style="opacity:0.78;font-size:12.5px">Opening a folder will close all currently open editors.</div>
+          </div>
+          <div class="sash-h sb-stack-sash"></div>
+          <div class="sb-section-hdr" id="tog-outline">
+            <span class="left">${S.outlineExpanded ? I.chevronDown : I.chevronRight} <span>OUTLINE</span></span>
+          </div>
+          ${S.outlineExpanded ? `<div id="explorer-outline-body" class="sb-resizable-pane" style="padding:6px 18px;font-size:12px;opacity:0.72">The active editor cannot provide outline information.</div>` : ""}
+          <div class="sash-h sb-stack-sash"></div>
+          <div class="sb-section-hdr" id="tog-timeline">
+            <span class="left">${S.timelineExpanded ? I.chevronDown : I.chevronRight} <span>TIMELINE</span></span>
+          </div>
+          ${S.timelineExpanded ? `<div class="sb-resizable-pane" style="padding:6px 18px;font-size:12px;opacity:0.72">The active editor cannot provide timeline information.</div>` : ""}
+        `;
+      }
       const gmap = gitStatusMap();
       const openTabs = activeGroup().tabs;
       return `
@@ -3233,10 +3269,12 @@
           <div class="sb-item sb-remote ${S.hotPulse ? "pulse" : ""}" title="Lube Live Hot-Reload Runtime — #${S.hotCount} (${esc(S.lastHotFile)})">
             ${I.remote}
           </div>
-          <div class="sb-item" data-cmd="workbench.view.scm" title="Source Control Branch">
-            ${I.branch} <span>${esc(S.git.branch || "main")}${S.git.unstaged && S.git.unstaged.length ? "*" : ""}</span>
-          </div>
-          <div class="sb-item" id="sb-git-sync" title="Synchronize Changes">${I.sync}</div>
+          ${S.workspace && S.git && S.git.isRepo ? `
+            <div class="sb-item" data-cmd="workbench.view.scm" title="Source Control Branch">
+              ${I.branch} <span>${esc(S.git.branch || "main")}${S.git.unstaged && S.git.unstaged.length ? "*" : ""}</span>
+            </div>
+            <div class="sb-item" id="sb-git-sync" title="Synchronize Changes">${I.sync}</div>
+          ` : ""}
           <div class="sb-item" data-cmd="workbench.actions.view.problems" title="Problems (Errors & Warnings)">
             ${I.error} <span>${errs}</span> &nbsp; ${I.warning} <span>${warns}</span>
           </div>
@@ -5838,33 +5876,39 @@
       S.extStatusItems = {};
       S.webviewGens = {};
       S.webviewRequested = {};
-      S.groups = [{ id: 0, tabs: [{ id: "welcome", kind: "welcome", title: "Welcome", path: "", dirty: false }], activeTabId: "welcome" }];
+      S.groups = [{ id: 0, tabs: [], activeTabId: "" }];
       S.activeGroupIdx = 0;
       S.sidebarScrollTop = 0;
       S.sidebarVisible = true;
       S.activeActivity = "explorer";
     }
 
+    const isEmptyWin = !!init.emptyWindow || !init.workspace;
+    S.emptyWindow = isEmptyWin;
     S.version = init.version || S.version;
-    S.workspace = init.workspace || "";
-    S.workspaceName = init.workspaceName || (S.workspace ? S.workspace.split("/").pop() : "workspace") || "workspace";
-    try { localStorage.setItem("lcode_cached_wsname", S.workspaceName); } catch (_) {}
+    S.workspace = isEmptyWin ? "" : (init.workspace || "");
+    S.workspaceName = isEmptyWin ? "" : (init.workspaceName || (S.workspace ? S.workspace.split("/").pop() : "") || "");
+    if (!isEmptyWin && S.workspaceName) {
+      try { localStorage.setItem("lcode_cached_wsname", S.workspaceName); } catch (_) {}
+    }
     applySettings(init.settings);
     S.keybindings = init.keybindings || [];
     S.recent = (init.recent || []).filter(r => r && r !== "/");
     S.themes = init.themes || [];
     S.menus = init.menus || [];
     S.commands = init.commands || [];
-    S.tree = init.tree || [];
-    S.treeLoading = !!init.treeDeferred && (!init.tree || init.tree.length === 0);
-    S.git = init.git || S.git;
+    S.tree = isEmptyWin ? [] : (init.tree || []);
+    S.treeLoading = !isEmptyWin && !!init.treeDeferred && (!init.tree || init.tree.length === 0);
+    S.git = isEmptyWin
+      ? { isRepo: false, branch: "", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [] }
+      : (init.git || S.git);
     S.extensions = init.extensions || [];
     S.activityContainers = init.activityContainers || [];
     S.secondaryContainers = init.secondaryContainers || [];
     S.builtinViews = init.builtinViews || [];
     S.customEditors = init.customEditors || [];
 
-    if (init.initialBuffers && typeof init.initialBuffers === "object") {
+    if (!isEmptyWin && init.initialBuffers && typeof init.initialBuffers === "object") {
       for (const [relP, res] of Object.entries(init.initialBuffers)) {
         if (res && res.ok) {
           S.buffers[relP] = {
@@ -5889,20 +5933,32 @@
     if (init.hotCount != null && init.hotCount > S.hotCount) S.hotCount = init.hotCount;
     applyTheme(init.theme);
     try { if (init.theme) localStorage.setItem("lcode_cached_theme", JSON.stringify(init.theme)); } catch (_) {}
-    document.title = S.agentsWindowMode ? `Agents — ${S.workspaceName} — Lube Code` : `${S.workspaceName} — Lube Code`;
-    restoreWorkspaceSession(init.workspaceSession);
 
-    for (const req of (init.openRequests || [])) {
-      if (req.kind === "file") await openFile(req.path);
-      else if (req.kind === "diff") await openCompareFiles(req.left, req.right);
+    if (isEmptyWin) {
+      S.buffers = {};
+      S.savedBufferMeta = {};
+      S.expandedDirs = new Set();
+      S.dirChildren = {};
+      S.selectedTreePath = "";
+      S.groups = [{ id: 0, tabs: [], activeTabId: "" }];
+      S.activeGroupIdx = 0;
+      document.title = S.agentsWindowMode ? "Agents — Lube Code" : "Lube Code";
+    } else {
+      document.title = S.agentsWindowMode ? `Agents — ${S.workspaceName} — Lube Code` : `${S.workspaceName} — Lube Code`;
+      restoreWorkspaceSession(init.workspaceSession);
+      for (const req of (init.openRequests || [])) {
+        if (req.kind === "file") await openFile(req.path);
+        else if (req.kind === "diff") await openCompareFiles(req.left, req.right);
+      }
     }
+
     S.restoringSession = false;
     if (S.panelVisible && S.activePanelTab === "terminal") ensureTerminal();
 
     // RENDER FIRST: commit the entire Workbench + Editor paint BEFORE scanning Explorer files or Git status!
     renderWorkbench();
 
-    if (init.treeDeferred || init.gitDeferred) {
+    if (!isEmptyWin && (init.treeDeferred || init.gitDeferred)) {
       const targetWs = S.workspace;
       setTimeout(() => { hydrateWorkspaceAfterPaint(targetWs); }, 16);
     }
@@ -5910,7 +5966,7 @@
 
   function connect() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws = new WebSocket(`${proto}//${location.host}/ws${location.search || ""}`);
     ws.onopen = async () => {
       const init = await rpc("workbench.init");
       await applyWorkspaceInitPayload(init, false);

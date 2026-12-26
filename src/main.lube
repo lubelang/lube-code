@@ -104,15 +104,19 @@ fn handle_native_events(&app, evs: List) {
       } else if ev.data == "workbench.action.bringAllToFront" {
         lcode_os.window_action(0, "front")
       } else if ev.data == "workbench.action.files.openFolder" {
-        imut picked = lcode_os.dialog_open({title: "Open Folder", files: false, folders: true, multiple: false, defaultPath: app.workspace})
+        mut def_dir = app.workspace
+        if def_dir == "" { def_dir = sys.env("HOME", "") }
+        imut picked = lcode_os.dialog_open({title: "Open Folder", files: false, folders: true, multiple: false, defaultPath: def_dir})
         if len(picked) > 0 {
-          switch_workspace(&app, picked[0])
+          switch_active_window_workspace(&app, picked[0])
         }
       } else if ev.data == "workbench.action.files.openFileFolder" {
-        imut picked = lcode_os.dialog_open({title: "Open", files: true, folders: true, multiple: true, defaultPath: app.workspace})
+        mut def_dir = app.workspace
+        if def_dir == "" { def_dir = sys.env("HOME", "") }
+        imut picked = lcode_os.dialog_open({title: "Open", files: true, folders: true, multiple: true, defaultPath: def_dir})
         if len(picked) > 0 {
           if len(picked) == 1 and fs.exists(picked[0]) and fs.is_dir(picked[0]) {
-            switch_workspace(&app, picked[0])
+            switch_active_window_workspace(&app, picked[0])
           } else {
             mut files_only = str[]
             mut first_dir = ""
@@ -124,7 +128,7 @@ fn handle_native_events(&app, evs: List) {
               }
             }
             if first_dir != "" and len(files_only) == 0 {
-              switch_workspace(&app, first_dir)
+              switch_active_window_workspace(&app, first_dir)
             } else if len(files_only) > 0 {
               ws_broadcast(&app, {type: "cli_open", payload: {goto: false, paths: files_only, diff: [], stdinText: ""}})
             }
@@ -191,6 +195,22 @@ if CLI_OPTS.mode == "manage_extensions" {
   exit(0)
 }
 
+// Handle `lcode -n` / `lcode --new-window` against a running instance first (single macOS Dock app, opens empty if no folder given)
+if CLI_OPTS.new_window and not CLI_OPTS.dev and not CLI_OPTS.web_only {
+  mut nw_paths = str[]
+  for rp in CLI_OPTS.paths {
+    if fs.exists(rp) { nw_paths.push(sys.realpath(rp)) }
+    else { nw_paths.push("{sys.cwd()}/{rp}") }
+  }
+  imut nw_sent = ipc_post_running({
+    action: "new_window",
+    paths: nw_paths
+  })
+  if get(nw_sent, "ok", false) {
+    exit(0)
+  }
+}
+
 // Reuse running window automatically for folder/file args, -r, -g, -d, -a, or stdin unless -n / --dev / --web
 if not CLI_OPTS.new_window and not CLI_OPTS.dev and not CLI_OPTS.web_only {
   if len(CLI_OPTS.paths) > 0 or CLI_OPTS.reuse_window or CLI_OPTS.goto_mode or len(CLI_OPTS.diff_files) == 2 or len(CLI_OPTS.add_folders) > 0 or CLI_OPTS.read_stdin {
@@ -231,6 +251,9 @@ if not CLI_OPTS.new_window and not CLI_OPTS.dev and not CLI_OPTS.web_only {
 
 imut APP_DIR = detect_app_dir()
 mut initial_ws = sys.cwd()
+if CLI_OPTS.new_window and len(CLI_OPTS.paths) == 0 {
+  initial_ws = ""
+}
 mut pending_opens = []
 if len(CLI_OPTS.paths) > 0 {
   imut raw0 = CLI_OPTS.paths[0]
@@ -257,8 +280,8 @@ if len(CLI_OPTS.paths) > 0 {
   }
 }
 
-// When launched directly from macOS Finder / Dock / Spotlight, cwd is "/" — restore last recent project folder or HOME
-if initial_ws == "/" or initial_ws == "" {
+// When launched directly from macOS Finder / Dock / Spotlight (and not `-n`), cwd is "/" — restore last recent project folder or HOME
+if not CLI_OPTS.new_window and (initial_ws == "/" or initial_ws == "") {
   imut recents = load_recent_workspaces()
   mut restored = ""
   for rw in recents {
@@ -282,7 +305,7 @@ if len(CLI_OPTS.diff_files) == 2 {
 imut server_sock = net.tcp_listen(CLI_OPTS.port, "127.0.0.1")
 imut bound_port = server_sock.port()
 write_server_lock(bound_port, initial_ws)
-if initial_ws != "/" { add_recent_workspace(initial_ws) }
+if initial_ws != "" and initial_ws != "/" { add_recent_workspace(initial_ws) }
 
 mut init_ui_mtimes = {}
 if CLI_OPTS.dev {
@@ -323,8 +346,15 @@ mut APP = {
 print("Lube Code (lcode) v{LCODE_VERSION} listening on http://127.0.0.1:{bound_port}")
 
 if not APP.web_only {
-  imut ws_name = APP.workspace.split("/")[-1]
-  APP.win_id = lcode_os.window_open("http://127.0.0.1:{bound_port}/", "{ws_name} — Lube Code", 1440, 810)
+  mut init_url = "http://127.0.0.1:{bound_port}/"
+  mut init_title = "Lube Code"
+  if APP.workspace == "" {
+    init_url = "http://127.0.0.1:{bound_port}/?empty=1"
+  } else {
+    imut ws_name = APP.workspace.split("/")[-1]
+    init_title = "{ws_name} — Lube Code"
+  }
+  APP.win_id = lcode_os.window_open(init_url, init_title, 1440, 810)
   APP.window_open_ms = (now() - BOOT_T0) * 1000.0
   lcode_os.menu_set(build_native_menus())
 }

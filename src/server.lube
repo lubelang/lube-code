@@ -78,14 +78,38 @@ fn ws_broadcast(&app, payload: Object) {
   }
 }
 
+fn ws_broadcast_primary(&app, payload: Object) {
+  imut frame = lcode_os.ws_encode(lcode_os.json_stringify(payload))
+  for c in app.clients {
+    if c.is_ws and c.sock.is_open() and not get(c, "has_own_ws", false) {
+      c.sock.send(frame)
+    }
+  }
+}
+
 fn ws_send_client(client, payload: Object) {
   if client.is_ws and client.sock.is_open() {
     client.sock.send(lcode_os.ws_encode(lcode_os.json_stringify(payload)))
   }
 }
 
-fn capture_timelapse_frame(&app, label: str): Object {
-  if app.win_id <= 0 {
+fn client_ws(&app, client): str {
+  if get(client, "has_own_ws", false) {
+    return str(get(client, "workspace", ""))
+  }
+  return app.workspace
+}
+
+fn client_wid(&app, client): Number {
+  imut cw = Number(get(client, "win_id", 0), 0)
+  if cw > 0 { return cw }
+  return app.win_id
+}
+
+fn capture_timelapse_frame(&app, label: str, target_wid: Number = 0): Object {
+  mut wid = app.win_id
+  if target_wid > 0 { wid = target_wid }
+  if wid <= 0 {
     return {ok: false, error: "No native window active"}
   }
   imut tdir = "{app.app_dir}/timelapse"
@@ -96,8 +120,8 @@ fn capture_timelapse_frame(&app, label: str): Object {
   if clean_lbl == "" { clean_lbl = "step" }
   imut fname = "frame_{seq_s}_{clean_lbl}.png"
   imut fpath = "{tdir}/{fname}"
-  imut ok = lcode_os.window_snapshot(app.win_id, fpath, 1920)
-  return {ok: ok, seq: app.snap_seq, file: fpath, name: fname}
+  imut ok = lcode_os.window_snapshot(wid, fpath, 1920)
+  return {ok: ok, seq: app.snap_seq, file: fpath, name: fname, winId: wid}
 }
 
 fn refresh_extensions_state(&app) {
@@ -115,36 +139,43 @@ fn refresh_extensions_state(&app) {
   // so cold startup & pure code editing consume 0 MB Node.js RSS.
 }
 
-fn build_init_payload(&app, defer_io: Bool = true): Object {
+fn build_init_payload_ws(&app, ws_root: str, defer_io: Bool = true, is_empty_win: Bool = false, allow_pending: Bool = true): Object {
   if get(app, "exts_loaded", true) and (len(get(app, "extensions", [])) == 0 or not has(app, "ext_activity")) {
     refresh_extensions_state(&app)
   }
   imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
   imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
 
-  // Render-First Architecture: DO NOT scan workspace directories or spawn `git status` before first render!
-  // Pre-read ONLY any explicit CLI file target + the saved active tab of each restored editor group (<1 ms),
-  // so all retained tabs & active split editors mount ready to edit on Frame 1!
-  imut ws_session = load_workspace_session(app.workspace)
+  imut empty_mode = is_empty_win or ws_root == ""
+  mut ws_session = {valid: false}
+  if not empty_mode {
+    ws_session = load_workspace_session(ws_root)
+  }
+
   mut initial_buffers = {}
   mut init_tree = []
   mut git_info = {isRepo: false, branch: "", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: []}
-  if not defer_io {
-    init_tree = list_directory_tree(app.workspace, "", 1)
-    git_info = git_status(app.workspace)
+  if not empty_mode and not defer_io {
+    init_tree = list_directory_tree(ws_root, "", 1)
+    git_info = git_status(ws_root)
   }
-  for req in app.pending_opens {
+
+  mut open_reqs = []
+  if allow_pending and not empty_mode {
+    open_reqs = app.pending_opens
+  }
+  for req in open_reqs {
     if get(req, "kind", "") == "file" {
       mut rel_p = str(get(req, "path", ""))
-      if rel_p.starts_with(app.workspace + "/") {
-        rel_p = rel_p.slice(len(app.workspace) + 1)
+      if ws_root != "" and rel_p.starts_with(ws_root + "/") {
+        rel_p = rel_p.slice(len(ws_root) + 1)
       }
       if rel_p != "" {
-        initial_buffers[rel_p] = read_workspace_file(app.workspace, rel_p)
+        initial_buffers[rel_p] = read_workspace_file(ws_root, rel_p)
       }
     }
   }
-  if get(ws_session, "valid", false) {
+  if not empty_mode and get(ws_session, "valid", false) {
     imut s_groups = get(ws_session, "groups", [])
     if type(s_groups) == "List" {
       for grp in s_groups {
@@ -158,10 +189,9 @@ fn build_init_payload(&app, defer_io: Bool = true): Object {
           imut t_id = str(get(tb, "id", ""))
           imut t_path = str(get(tb, "path", ""))
           if (t_kind == "code" or t_kind == "markdown") and t_path != "" and not t_path.starts_with("Untitled-") {
-            // Pre-hydrate active tab of each group immediately (plus up to 6 tabs if small workspace session)
             if t_id == act_id or len(keys(initial_buffers)) < 4 {
               if not has(initial_buffers, t_path) {
-                imut rf = read_workspace_file(app.workspace, t_path)
+                imut rf = read_workspace_file(ws_root, t_path)
                 if get(rf, "ok", false) {
                   initial_buffers[t_path] = rf
                 }
@@ -173,14 +203,18 @@ fn build_init_payload(&app, defer_io: Bool = true): Object {
     }
   }
 
-  mut ws_name = app.workspace.split("/")[-1]
-  if ws_name == "" { ws_name = app.workspace }
+  mut ws_name = ""
+  if not empty_mode {
+    ws_name = ws_root.split("/")[-1]
+    if ws_name == "" { ws_name = ws_root }
+  }
 
   return {
     type: "init",
     version: LCODE_VERSION,
-    workspace: app.workspace,
+    workspace: if_str_empty(empty_mode, ws_root),
     workspaceName: ws_name,
+    emptyWindow: empty_mode,
     settings: app.settings,
     keybindings: app.keybindings,
     recent: load_recent_workspaces(),
@@ -191,18 +225,27 @@ fn build_init_payload(&app, defer_io: Bool = true): Object {
     commands: get_all_commands() + get(app, "ext_commands", []),
     snippets: get(app, "ext_snippets", []),
     tree: init_tree,
-    treeDeferred: defer_io,
+    treeDeferred: (not empty_mode and defer_io),
     git: git_info,
-    gitDeferred: defer_io,
+    gitDeferred: (not empty_mode and defer_io),
     extensions: get(app, "extensions", []),
     activityContainers: get(app, "ext_activity", []),
     secondaryContainers: get(app, "ext_secondary", []),
     builtinViews: get(app, "ext_builtin_views", []),
     customEditors: get(app, "ext_custom_editors", []),
     hotCount: app.hot_count,
-    openRequests: app.pending_opens,
+    openRequests: open_reqs,
     initialBuffers: initial_buffers
   }
+}
+
+fn if_str_empty(is_empty: Bool, val: str): str {
+  if is_empty { return "" }
+  return val
+}
+
+fn build_init_payload(&app, defer_io: Bool = true): Object {
+  return build_init_payload_ws(&app, app.workspace, defer_io, app.workspace == "", true)
 }
 
 fn write_server_lock(port: Number, workspace: str) {
@@ -274,8 +317,75 @@ fn switch_workspace(&app, raw_path: str): Object {
     lcode_os.window_set_title(app.agents_win_id, "Agents — {ws_name} — Lube Code")
   }
 
-  ws_broadcast(&app, build_init_payload(&app))
+  ws_broadcast_primary(&app, build_init_payload(&app))
   return {ok: true, workspace: real_p, workspaceName: ws_name}
+}
+
+fn resolve_candidate_folder(raw_path: str): Object {
+  mut candidate = raw_path.trim()
+  if candidate == "" { return {ok: false, error: "Empty folder path"} }
+  if candidate == "~" {
+    candidate = sys.env("HOME", candidate)
+  } else if candidate.starts_with("~/") {
+    imut home = sys.env("HOME", "")
+    if home != "" { candidate = home + candidate.slice(1) }
+  }
+  if not fs.exists(candidate) {
+    return {ok: false, error: "Folder does not exist: {candidate}"}
+  }
+  mut real_p = sys.realpath(candidate)
+  if real_p == "" { real_p = candidate }
+  if not fs.is_dir(real_p) {
+    return {ok: false, error: "Path is not a folder: {real_p}"}
+  }
+  return {ok: true, path: real_p}
+}
+
+fn switch_client_workspace(&app, &client, raw_path: str): Object {
+  if not get(client, "has_own_ws", false) {
+    return switch_workspace(&app, raw_path)
+  }
+  imut rc = resolve_candidate_folder(raw_path)
+  if not get(rc, "ok", false) { return rc }
+  imut real_p = str(rc.path)
+  client.workspace = real_p
+  client.empty_window = false
+  if real_p != "/" { add_recent_workspace(real_p) }
+  mut ws_name = real_p.split("/")[-1]
+  if ws_name == "" { ws_name = real_p }
+  imut cwid = client_wid(&app, client)
+  if cwid > 0 {
+    lcode_os.window_set_title(cwid, "{ws_name} — Lube Code")
+    lcode_os.window_action(cwid, "focus")
+  }
+  ws_send_client(client, build_init_payload_ws(&app, real_p, true, false, false))
+  return {ok: true, workspace: real_p, workspaceName: ws_name}
+}
+
+fn active_key_window_id(): Number {
+  for w in lcode_os.window_list() {
+    if get(w, "active", false) {
+      return Number(get(w, "id", 0), 0)
+    }
+  }
+  return 0
+}
+
+fn switch_active_window_workspace(&app, raw_path: str): Object {
+  imut kwid = active_key_window_id()
+  if kwid > 0 and kwid != app.win_id {
+    mut idx = 0
+    while idx < len(app.clients) {
+      mut c = app.clients[idx]
+      if c.is_ws and get(c, "has_own_ws", false) and Number(get(c, "win_id", 0), 0) == kwid {
+        imut sw = switch_client_workspace(&app, &c, raw_path)
+        app.clients[idx] = c
+        return sw
+      }
+      idx += 1
+    }
+  }
+  return switch_workspace(&app, raw_path)
 }
 
 fn open_or_focus_agents_window(&app): Object {
@@ -297,25 +407,57 @@ fn open_or_focus_agents_window(&app): Object {
   return {ok: true, winId: wid, reused: false}
 }
 
-fn open_secondary_editor_window(&app): Object {
+fn open_secondary_editor_window(&app, initial_dir: str = ""): Object {
   if get(app, "web_only", false) {
-    return {ok: false, webOnly: true, url: "/"}
+    return {ok: false, webOnly: true, url: "/?empty=1"}
   }
-  mut ws_name = app.workspace.split("/")[-1]
-  if ws_name == "" { ws_name = app.workspace }
-  imut wid = lcode_os.window_open("http://127.0.0.1:{app.port}/?win=" + str(time()), "{ws_name} — Lube Code", 1400, 820)
+  imut seq = get(app, "next_win_seq", 1) + 1
+  app.next_win_seq = seq
+  imut wtoken = "w{seq}"
+
+  mut target_ws = ""
+  mut title = "Lube Code"
+  mut url = "http://127.0.0.1:{app.port}/?empty=1&wt={wtoken}"
+  if initial_dir != "" {
+    imut rc = resolve_candidate_folder(initial_dir)
+    if get(rc, "ok", false) {
+      target_ws = str(rc.path)
+      if target_ws != "/" { add_recent_workspace(target_ws) }
+      mut ws_name = target_ws.split("/")[-1]
+      if ws_name == "" { ws_name = target_ws }
+      title = "{ws_name} — Lube Code"
+      url = "http://127.0.0.1:{app.port}/?wt={wtoken}"
+    }
+  }
+
+  imut wid = lcode_os.window_open(url, title, 1400, 820)
+  if not has(app, "win_tokens") { app.win_tokens = {} }
+  app.win_tokens[wtoken] = {
+    winId: wid,
+    workspace: target_ws,
+    empty: (target_ws == "")
+  }
   imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
   imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
   lcode_os.window_set_appearance(wid, get(theme, "isDark", true))
-  return {ok: true, winId: wid}
+  return {ok: true, winId: wid, workspace: target_ws, empty: (target_ws == "")}
 }
 
-fn handle_ws_rpc(&app, client, msg: Object) {
+fn handle_ws_rpc(&app, &client, msg: Object) {
   imut req_id = get(msg, "id", 0)
   imut method = get(msg, "method", "")
   imut params = get(msg, "params", {})
+  imut cws = client_ws(&app, client)
+  imut cwid = client_wid(&app, client)
 
   if method == "workbench.init" {
+    if get(client, "has_own_ws", false) {
+      ws_send_client(client, {
+        id: req_id,
+        result: build_init_payload_ws(&app, cws, true, get(client, "empty_window", cws == ""), false)
+      })
+      return
+    }
     ws_send_client(client, {id: req_id, result: build_init_payload(&app)})
     app.pending_opens = []
     return
@@ -431,17 +573,21 @@ fn handle_ws_rpc(&app, client, msg: Object) {
     return
   }
   if method == "fs.tree" {
+    if cws == "" {
+      ws_send_client(client, {id: req_id, result: []})
+      return
+    }
     imut rel = get(params, "path", "")
     imut depth = get(params, "depth", 1)
-    ws_send_client(client, {id: req_id, result: list_directory_tree(app.workspace, rel, depth)})
+    ws_send_client(client, {id: req_id, result: list_directory_tree(cws, rel, depth)})
     return
   }
   if method == "fs.read" {
     imut p = get(params, "path", "")
-    imut res = read_workspace_file(app.workspace, p)
+    imut res = read_workspace_file(cws, p)
     ws_send_client(client, {id: req_id, result: res})
     if get(res, "ok", false) and p.ends_with(".lube") {
-      imut diags = check_lube_diagnostics(res.fullPath, app.workspace)
+      imut diags = check_lube_diagnostics(res.fullPath, cws)
       ws_send_client(client, {type: "diagnostics", file: p, fullPath: res.fullPath, items: diags})
     }
     return
@@ -449,108 +595,130 @@ fn handle_ws_rpc(&app, client, msg: Object) {
   if method == "fs.write" {
     imut p = get(params, "path", "")
     imut content = get(params, "content", "")
-    imut res = write_workspace_file(app.workspace, p, content)
+    imut res = write_workspace_file(cws, p, content)
     ws_send_client(client, {id: req_id, result: res})
     if get(res, "ok", false) and p.ends_with(".lube") {
-      imut diags = check_lube_diagnostics(res.fullPath, app.workspace)
-      ws_broadcast(&app, {type: "diagnostics", file: p, fullPath: res.fullPath, items: diags})
+      imut diags = check_lube_diagnostics(res.fullPath, cws)
+      ws_send_client(client, {type: "diagnostics", file: p, fullPath: res.fullPath, items: diags})
     }
     return
   }
   if method == "fs.files" {
-    ws_send_client(client, {id: req_id, result: lcode_os.workspace_files(app.workspace, 20000)})
+    if cws == "" {
+      ws_send_client(client, {id: req_id, result: []})
+      return
+    }
+    ws_send_client(client, {id: req_id, result: lcode_os.workspace_files(cws, 20000)})
     return
   }
   if method == "fs.search" {
+    if cws == "" {
+      ws_send_client(client, {id: req_id, result: []})
+      return
+    }
     imut q = get(params, "query", "")
-    ws_send_client(client, {id: req_id, result: lcode_os.workspace_search(app.workspace, q, params)})
+    ws_send_client(client, {id: req_id, result: lcode_os.workspace_search(cws, q, params)})
     return
   }
   if method == "fs.replaceAll" {
+    if cws == "" {
+      ws_send_client(client, {id: req_id, result: {filesChanged: 0, replacements: 0}})
+      return
+    }
     imut q = get(params, "query", "")
     imut rep = get(params, "replacement", "")
-    ws_send_client(client, {id: req_id, result: replace_in_workspace(app.workspace, q, rep, params)})
+    ws_send_client(client, {id: req_id, result: replace_in_workspace(cws, q, rep, params)})
     return
   }
   if method == "fs.create" {
-    imut p = resolve_workspace_path(app.workspace, get(params, "path", ""))
+    imut p = resolve_workspace_path(cws, get(params, "path", ""))
     imut is_d = get(params, "isDir", false)
     if is_d { fs.make_dir(p) } else { write_file(p, get(params, "content", "")) }
-    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 1)}})
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(cws, "", 1)}})
     return
   }
   if method == "fs.delete" {
-    imut p = resolve_workspace_path(app.workspace, get(params, "path", ""))
+    imut p = resolve_workspace_path(cws, get(params, "path", ""))
     if fs.exists(p) {
       if fs.is_dir(p) { sys.run(["rm", "-rf", p]) } else { fs.remove_file(p) }
     }
-    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 1)}})
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(cws, "", 1)}})
     return
   }
   if method == "fs.rename" {
-    imut from_p = resolve_workspace_path(app.workspace, get(params, "from", ""))
-    imut to_p = resolve_workspace_path(app.workspace, get(params, "to", ""))
+    imut from_p = resolve_workspace_path(cws, get(params, "from", ""))
+    imut to_p = resolve_workspace_path(cws, get(params, "to", ""))
     fs.rename_file(from_p, to_p)
-    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 1)}})
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(cws, "", 1)}})
     return
   }
   if method == "git.status" {
-    ws_send_client(client, {id: req_id, result: git_status(app.workspace)})
+    if cws == "" {
+      ws_send_client(client, {id: req_id, result: {isRepo: false, branch: "", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: []}})
+      return
+    }
+    ws_send_client(client, {id: req_id, result: git_status(cws)})
     return
   }
   if method == "git.diff" {
-    ws_send_client(client, {id: req_id, result: git_diff_file(app.workspace, get(params, "file", ""), get(params, "staged", false))})
+    ws_send_client(client, {id: req_id, result: git_diff_file(cws, get(params, "file", ""), get(params, "staged", false))})
     return
   }
   if method == "git.gutter" {
-    ws_send_client(client, {id: req_id, result: git_gutter_annotations(app.workspace, get(params, "file", ""))})
+    if cws == "" {
+      ws_send_client(client, {id: req_id, result: {added: [], modified: [], deleted: []}})
+      return
+    }
+    ws_send_client(client, {id: req_id, result: git_gutter_annotations(cws, get(params, "file", ""))})
     return
   }
   if method == "git.stage" {
-    ws_send_client(client, {id: req_id, result: git_stage(app.workspace, get(params, "files", []))})
+    ws_send_client(client, {id: req_id, result: git_stage(cws, get(params, "files", []))})
     return
   }
   if method == "git.stageAll" {
-    ws_send_client(client, {id: req_id, result: git_stage_all(app.workspace)})
+    ws_send_client(client, {id: req_id, result: git_stage_all(cws)})
     return
   }
   if method == "git.unstage" {
-    ws_send_client(client, {id: req_id, result: git_unstage(app.workspace, get(params, "files", []))})
+    ws_send_client(client, {id: req_id, result: git_unstage(cws, get(params, "files", []))})
     return
   }
   if method == "git.unstageAll" {
-    ws_send_client(client, {id: req_id, result: git_unstage_all(app.workspace)})
+    ws_send_client(client, {id: req_id, result: git_unstage_all(cws)})
     return
   }
   if method == "git.discard" {
-    ws_send_client(client, {id: req_id, result: git_discard(app.workspace, get(params, "file", ""))})
+    ws_send_client(client, {id: req_id, result: git_discard(cws, get(params, "file", ""))})
     return
   }
   if method == "git.commit" {
-    ws_send_client(client, {id: req_id, result: git_commit(app.workspace, get(params, "message", ""), get(params, "amend", false))})
+    ws_send_client(client, {id: req_id, result: git_commit(cws, get(params, "message", ""), get(params, "amend", false))})
     return
   }
   if method == "git.branches" {
-    ws_send_client(client, {id: req_id, result: git_branches(app.workspace)})
+    ws_send_client(client, {id: req_id, result: git_branches(cws)})
     return
   }
   if method == "git.checkout" {
-    ws_send_client(client, {id: req_id, result: git_checkout(app.workspace, get(params, "branch", ""), get(params, "create", false))})
+    ws_send_client(client, {id: req_id, result: git_checkout(cws, get(params, "branch", ""), get(params, "create", false))})
     return
   }
   if method == "git.log" {
-    ws_send_client(client, {id: req_id, result: git_log(app.workspace, get(params, "limit", 40))})
+    ws_send_client(client, {id: req_id, result: git_log(cws, get(params, "limit", 40))})
     return
   }
   if method == "git.init" {
-    ws_send_client(client, {id: req_id, result: git_init(app.workspace)})
+    ws_send_client(client, {id: req_id, result: git_init(cws)})
     return
   }
   if method == "term.create" {
     imut cols = get(params, "cols", 100)
     imut rows = get(params, "rows", 24)
     imut title = get(params, "title", "")
-    imut tinfo = create_terminal_session(&app, app.workspace, cols, rows, title)
+    mut term_cwd = cws
+    if term_cwd == "" { term_cwd = sys.env("HOME", "/tmp") }
+    imut tinfo = create_terminal_session(&app, term_cwd, cols, rows, title)
     ws_send_client(client, {id: req_id, result: tinfo})
     return
   }
@@ -644,7 +812,7 @@ fn handle_ws_rpc(&app, client, msg: Object) {
   }
   if method == "window.setTitle" {
     imut t = get(params, "title", "Lube Code")
-    if app.win_id > 0 { lcode_os.window_set_title(app.win_id, t) }
+    if cwid > 0 { lcode_os.window_set_title(cwid, t) }
     ws_send_client(client, {id: req_id, result: true})
     return
   }
@@ -690,20 +858,24 @@ fn handle_ws_rpc(&app, client, msg: Object) {
     return
   }
   if method == "dialog.openFolder" {
-    imut picked = lcode_os.dialog_open({title: "Open Folder", files: false, folders: true, multiple: false, defaultPath: app.workspace})
+    mut def_dir = cws
+    if def_dir == "" { def_dir = sys.env("HOME", "") }
+    imut picked = lcode_os.dialog_open({title: "Open Folder", files: false, folders: true, multiple: false, defaultPath: def_dir})
     if len(picked) > 0 {
-      imut sw = switch_workspace(&app, picked[0])
-      ws_send_client(client, {id: req_id, result: {ok: get(sw, "ok", false), picked: picked, workspace: app.workspace}})
+      imut sw = switch_client_workspace(&app, &client, picked[0])
+      ws_send_client(client, {id: req_id, result: {ok: get(sw, "ok", false), picked: picked, workspace: client_ws(&app, client)}})
       return
     }
     ws_send_client(client, {id: req_id, result: {ok: false, picked: []}})
     return
   }
   if method == "dialog.openFile" {
-    imut picked = lcode_os.dialog_open({title: "Open", files: true, folders: true, multiple: true, defaultPath: app.workspace})
+    mut def_dir = cws
+    if def_dir == "" { def_dir = sys.env("HOME", "") }
+    imut picked = lcode_os.dialog_open({title: "Open", files: true, folders: true, multiple: true, defaultPath: def_dir})
     if len(picked) == 1 and fs.exists(picked[0]) and fs.is_dir(picked[0]) {
-      imut sw = switch_workspace(&app, picked[0])
-      ws_send_client(client, {id: req_id, result: {kind: "folder", ok: get(sw, "ok", false), workspace: app.workspace, files: []}})
+      imut sw = switch_client_workspace(&app, &client, picked[0])
+      ws_send_client(client, {id: req_id, result: {kind: "folder", ok: get(sw, "ok", false), workspace: client_ws(&app, client), files: []}})
       return
     }
     mut files_only = str[]
@@ -716,8 +888,8 @@ fn handle_ws_rpc(&app, client, msg: Object) {
       }
     }
     if first_dir != "" and len(files_only) == 0 {
-      imut sw = switch_workspace(&app, first_dir)
-      ws_send_client(client, {id: req_id, result: {kind: "folder", ok: get(sw, "ok", false), workspace: app.workspace, files: []}})
+      imut sw = switch_client_workspace(&app, &client, first_dir)
+      ws_send_client(client, {id: req_id, result: {kind: "folder", ok: get(sw, "ok", false), workspace: client_ws(&app, client), files: []}})
       return
     }
     ws_send_client(client, {id: req_id, result: {kind: "files", files: files_only}})
@@ -725,7 +897,7 @@ fn handle_ws_rpc(&app, client, msg: Object) {
   }
   if method == "workspace.switch" {
     imut p = str(get(params, "path", ""))
-    imut sw = switch_workspace(&app, p)
+    imut sw = switch_client_workspace(&app, &client, p)
     ws_send_client(client, {id: req_id, result: sw})
     return
   }
@@ -900,6 +1072,30 @@ fn handle_http_request(&app, &client, raw_head: str, rest_bytes: Bytes) {
       send_http_response(client.sock, 400, "Bad Request", "text/plain", "Missing Sec-WebSocket-Key")
       return
     }
+    mut wtoken = ""
+    mut is_empty_q = false
+    if "?" in full_url {
+      for kv in full_url.split("?")[1].split("&") {
+        if kv.starts_with("wt=") { wtoken = kv.slice(3) }
+        else if kv == "empty=1" { is_empty_q = true }
+      }
+    }
+    if wtoken != "" and has(app, "win_tokens") and has(app.win_tokens, wtoken) {
+      imut wt_info = app.win_tokens[wtoken]
+      client.has_own_ws = true
+      client.win_id = Number(get(wt_info, "winId", 0), 0)
+      client.workspace = str(get(wt_info, "workspace", ""))
+      client.empty_window = get(wt_info, "empty", true)
+    } else if is_empty_q and app.workspace != "" {
+      client.has_own_ws = true
+      client.win_id = 0
+      client.workspace = ""
+      client.empty_window = true
+    } else {
+      client.has_own_ws = false
+      client.win_id = app.win_id
+    }
+
     imut accept = lcode_os.ws_accept_key(ws_key)
     imut resp = "HTTP/1.1 101 Switching Protocols\r\n" +
                 "Upgrade: websocket\r\n" +
@@ -1014,19 +1210,22 @@ fn handle_http_request(&app, &client, raw_head: str, rest_bytes: Bytes) {
   // Timelapse Snapshot Endpoint
   if url_path == "/api/snapshot" {
     mut label = "milestone"
+    mut snap_wid = 0
     if "?" in full_url {
       imut qpart = full_url.split("?")[1]
       for kv in qpart.split("&") {
         if kv.starts_with("label=") { label = kv.slice(6) }
+        else if kv.starts_with("winId=") { snap_wid = Number(kv.slice(6), 0) }
       }
     }
     if len(rest_bytes) > 0 {
       try {
         imut jb = lcode_os.json_parse(rest_bytes.decode(), {})
         if has(jb, "label") { label = str(jb.label) }
+        if has(jb, "winId") { snap_wid = Number(jb.winId, 0) }
       } catch _ {}
     }
-    imut snap = capture_timelapse_frame(&app, label)
+    imut snap = capture_timelapse_frame(&app, label, snap_wid)
     send_http_response(client.sock, 200, "OK", "application/json", lcode_os.json_stringify(snap))
     return
   }
@@ -1058,6 +1257,23 @@ fn handle_http_request(&app, &client, raw_head: str, rest_bytes: Bytes) {
     if act == "quit" {
       app.running = false
       send_http_response(client.sock, 200, "OK", "application/json", lcode_os.json_stringify({ok: true}))
+      return
+    }
+    if act == "new_window" {
+      imut nw_paths = get(body_obj, "paths", [])
+      mut target_dir = ""
+      for rp in nw_paths {
+        imut sp = str(rp)
+        if sp != "" and fs.exists(sp) and fs.is_dir(sp) {
+          target_dir = sp
+          break
+        }
+      }
+      imut nw_res = open_secondary_editor_window(&app, target_dir)
+      if get(nw_res, "winId", 0) > 0 {
+        lcode_os.window_action(Number(nw_res.winId, 0), "focus")
+      }
+      send_http_response(client.sock, 200, "OK", "application/json", lcode_os.json_stringify(nw_res))
       return
     }
     if act == "open" {
@@ -1172,7 +1388,7 @@ fn step_server(&app) {
             } else if fr.opcode == 1 and fr.text != "" {
               try {
                 imut msg = lcode_os.json_parse(fr.text, {})
-                handle_ws_rpc(&app, c, msg)
+                handle_ws_rpc(&app, &c, msg)
               } catch err {
                 print("lcode rpc error:", err)
               }
