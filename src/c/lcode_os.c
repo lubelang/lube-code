@@ -1371,6 +1371,20 @@ static signed char bridge_app_open_file(id self, SEL _cmd, id app, id filename) 
     return 0;
 }
 
+static id bridge_app_dock_menu(id self, SEL _cmd, id app) {
+    (void)self;
+    (void)_cmd;
+    (void)app;
+    id dmenu = SEND(id(*)(id, SEL, id))(send_id(cls("NSMenu"), "alloc"), sel("initWithTitle:"), ns_str("Dock"));
+    id nw_item = SEND(id(*)(id, SEL, id, SEL, id))(
+        send_id(cls("NSMenuItem"), "alloc"),
+        sel("initWithTitle:action:keyEquivalent:"), ns_str("New Window"), sel("onMenuItem:"), ns_str(""));
+    if (g_bridge) send_obj(nw_item, "setTarget:", g_bridge);
+    send_obj(nw_item, "setRepresentedObject:", ns_str("workbench.action.newWindow"));
+    send_obj(dmenu, "addItem:", nw_item);
+    return dmenu;
+}
+
 static int ensure_cocoa(void) {
     if (g_cocoa_ready) return g_cocoa_ready > 0;
     if (!pthread_main_np()) return 0;
@@ -1405,6 +1419,7 @@ static int ensure_cocoa(void) {
         class_addMethod(bcls, sel("windowWillClose:"), (IMP)bridge_window_will_close, "v@:@");
         class_addMethod(bcls, sel("application:openFiles:"), (IMP)bridge_app_open_files, "v@:@@");
         class_addMethod(bcls, sel("application:openFile:"), (IMP)bridge_app_open_file, "B@:@@");
+        class_addMethod(bcls, sel("applicationDockMenu:"), (IMP)bridge_app_dock_menu, "@@:@");
         objc_registerClassPair(bcls);
     }
     g_bridge = send_id(send_id((id)bcls, "alloc"), "init");
@@ -1525,6 +1540,13 @@ static id build_nsmenu(LubeVM *vm, const char *title, LubeValue items_list) {
             id child = build_nsmenu(vm, label, sub_v);
             send_obj(mitem, "setSubmenu:", child);
             send_obj(menu, "addItem:", mitem);
+            LubeValue role_v;
+            if (lube->object_get(vm, it, "role", &role_v)) {
+                const char *rs = lube->str(role_v, NULL);
+                if (rs && strcmp(rs, "services") == 0 && g_app) {
+                    send_obj(g_app, "setServicesMenu:", child);
+                }
+            }
             continue;
         }
 

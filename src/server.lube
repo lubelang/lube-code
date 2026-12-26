@@ -312,6 +312,7 @@ fn switch_workspace(&app, raw_path: str): Object {
   if app.win_id > 0 {
     lcode_os.window_set_title(app.win_id, "{ws_name} — Lube Code")
     lcode_os.window_action(app.win_id, "focus")
+    try { lcode_os.menu_set(build_native_menus()) } catch _ {}
   }
   if get(app, "agents_win_id", 0) > 0 {
     lcode_os.window_set_title(app.agents_win_id, "Agents — {ws_name} — Lube Code")
@@ -357,6 +358,7 @@ fn switch_client_workspace(&app, &client, raw_path: str): Object {
   if cwid > 0 {
     lcode_os.window_set_title(cwid, "{ws_name} — Lube Code")
     lcode_os.window_action(cwid, "focus")
+    try { lcode_os.menu_set(build_native_menus()) } catch _ {}
   }
   ws_send_client(client, build_init_payload_ws(&app, real_p, true, false, false))
   return {ok: true, workspace: real_p, workspaceName: ws_name}
@@ -899,6 +901,29 @@ fn handle_ws_rpc(&app, &client, msg: Object) {
     imut p = str(get(params, "path", ""))
     imut sw = switch_client_workspace(&app, &client, p)
     ws_send_client(client, {id: req_id, result: sw})
+    return
+  }
+  if method == "workspace.close" {
+    if get(client, "has_own_ws", false) {
+      client.workspace = ""
+      client.empty_window = true
+      if cwid > 0 { lcode_os.window_set_title(cwid, "Lube Code") }
+      ws_send_client(client, build_init_payload_ws(&app, "", true, true, false))
+    } else {
+      app.workspace = ""
+      app.pending_opens = []
+      write_server_lock(app.port, "")
+      if app.win_id > 0 { lcode_os.window_set_title(app.win_id, "Lube Code") }
+      ws_broadcast_primary(&app, build_init_payload_ws(&app, "", true, true, false))
+    }
+    ws_send_client(client, {id: req_id, result: {ok: true}})
+    return
+  }
+  if method == "recent.clear" {
+    clear_recent_workspaces()
+    if app.win_id > 0 { try { lcode_os.menu_set(build_native_menus()) } catch _ {} }
+    ws_broadcast(&app, {type: "recent_cleared", menus: build_native_menus()})
+    ws_send_client(client, {id: req_id, result: {ok: true}})
     return
   }
   if method == "ext.list" {

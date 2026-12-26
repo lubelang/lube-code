@@ -122,6 +122,10 @@ fn add_recent_workspace(path: str) {
   write_file("{lcode_home_dir()}/User/recent.json", lcode_os.json_stringify(out, true) + "\n")
 }
 
+fn clear_recent_workspaces() {
+  write_file("{lcode_home_dir()}/User/recent.json", "[]\n")
+}
+
 fn load_all_workspace_sessions(): Object {
   imut p = "{lcode_home_dir()}/User/workspace_sessions.json"
   if not fs.exists(p) { return {} }

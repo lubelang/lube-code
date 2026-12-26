@@ -65,6 +65,7 @@
     splitTermId: "",
     termSplitRatio: 0.5,
     activityBarVisible: true,
+    menuBarVisible: true,
     statusBarVisible: true,
     commandCenterVisible: true,
     navControlsVisible: true,
@@ -78,6 +79,7 @@
 
     navHistory: [],
     navIdx: -1,
+    closedTabsStack: [],
 
     groups: [
       { id: 0, tabs: [], activeTabId: "" }
@@ -514,6 +516,11 @@
     const idx = g.tabs.findIndex(t => t.id === tabId);
     if (idx < 0) return;
     const closed = g.tabs[idx];
+    if (closed && closed.kind === "code" && closed.path && !closed.path.startsWith("Untitled-")) {
+      S.closedTabsStack = (S.closedTabsStack || []).filter(p => p !== closed.path);
+      S.closedTabsStack.push(closed.path);
+      if (S.closedTabsStack.length > 30) S.closedTabsStack.shift();
+    }
     if (closed && closed.kind === "webview-panel" && closed.panelId && liveWebviews.has(closed.panelId)) {
       const rec = liveWebviews.get(closed.panelId);
       if (rec && rec.iframe) rec.iframe.remove();
@@ -643,6 +650,14 @@
   /* ---------------- Command Dispatcher ---------------- */
   async function execCommand(cmd, arg) {
     S.openMenuIdx = -1;
+    if (typeof cmd === "string" && cmd.startsWith("open_recent:")) {
+      const rp = cmd.slice(12);
+      if (rp) {
+        const r = await rpc("workspace.switch", { path: rp });
+        if (r && r.ok === false) notify(r.error || "Could not open recent folder", "error");
+      }
+      return;
+    }
     switch (cmd) {
       case "workbench.action.navigateBack":
         if (S.navIdx > 0) { S.navIdx--; openFile(S.navHistory[S.navIdx], { fromHistory: true }); }
@@ -1036,6 +1051,121 @@
         }
         break;
       }
+      case "workbench.action.toggleMenuBar":
+        S.menuBarVisible = S.menuBarVisible === false;
+        renderWorkbench();
+        break;
+      case "workbench.action.reopenClosedEditor": {
+        const lastClosed = S.closedTabsStack && S.closedTabsStack.pop();
+        if (lastClosed) await openFile(lastClosed, { preview: false });
+        else notify("No closed editor to reopen");
+        break;
+      }
+      case "workbench.action.clearRecentFiles":
+        S.recent = [];
+        await rpc("recent.clear").catch(() => {});
+        notify("Cleared recently opened workspaces");
+        renderWorkbench();
+        break;
+      case "workbench.action.closeFolder":
+        await rpc("workspace.close").catch(() => {});
+        break;
+      case "copyFilePath": {
+        const cur = activeTab();
+        if (cur && cur.path) {
+          const full = cur.path.startsWith("/") || !S.workspace ? cur.path : `${S.workspace}/${cur.path}`;
+          await rpc("clipboard.set", { text: full });
+          notify(`Copied path: ${full}`);
+        }
+        break;
+      }
+      case "copyRelativeFilePath": {
+        const cur = activeTab();
+        if (cur && cur.path) {
+          await rpc("clipboard.set", { text: cur.path });
+          notify(`Copied relative path: ${cur.path}`);
+        }
+        break;
+      }
+      case "workbench.action.editorLayoutSingle":
+        while (S.groups.length > 1) {
+          const extra = S.groups.pop();
+          for (const t of extra.tabs) {
+            if (!S.groups[0].tabs.some(x => x.id === t.id)) S.groups[0].tabs.push(t);
+          }
+        }
+        S.activeGroupIdx = 0;
+        renderCenterEditorsOnly();
+        break;
+      case "workbench.action.editorLayoutTwoColumns":
+      case "workbench.action.splitEditorLeft":
+      case "workbench.action.splitEditorUp":
+      case "workbench.action.splitEditorDown":
+      case "workbench.action.splitEditorInGroup":
+        await execCommand("workbench.action.splitEditor");
+        break;
+      case "workbench.action.editorLayoutThreeColumns":
+        while (S.groups.length < 3) {
+          const cur = activeTab();
+          S.groups.push({ id: S.groups.length, tabs: cur ? [Object.assign({}, cur)] : [], activeTabId: cur ? cur.id : "" });
+        }
+        renderCenterEditorsOnly();
+        break;
+      case "workbench.action.focusFirstEditorGroup":
+      case "workbench.action.focusSecondEditorGroup":
+      case "workbench.action.focusThirdEditorGroup":
+      case "workbench.action.focusFourthEditorGroup":
+      case "workbench.action.focusFifthEditorGroup": {
+        const map = {
+          "workbench.action.focusFirstEditorGroup": 0,
+          "workbench.action.focusSecondEditorGroup": 1,
+          "workbench.action.focusThirdEditorGroup": 2,
+          "workbench.action.focusFourthEditorGroup": 3,
+          "workbench.action.focusFifthEditorGroup": 4
+        };
+        const want = map[cmd] || 0;
+        if (want < S.groups.length) {
+          S.activeGroupIdx = want;
+          renderCenterEditorsOnly();
+        }
+        break;
+      }
+      case "workbench.action.focusNextGroup":
+      case "workbench.action.focusRightGroup":
+      case "workbench.action.focusBelowGroup":
+        if (S.groups.length > 1) { S.activeGroupIdx = (S.activeGroupIdx + 1) % S.groups.length; renderCenterEditorsOnly(); }
+        break;
+      case "workbench.action.focusPreviousGroup":
+      case "workbench.action.focusLeftGroup":
+      case "workbench.action.focusAboveGroup":
+        if (S.groups.length > 1) { S.activeGroupIdx = (S.activeGroupIdx - 1 + S.groups.length) % S.groups.length; renderCenterEditorsOnly(); }
+        break;
+      case "workbench.action.moveEditorToNewWindow":
+      case "workbench.action.copyEditorToNewWindow":
+        await rpc("window.newWindow");
+        break;
+      case "workbench.action.terminal.runActiveFile":
+        await execCommand("lube.runFile");
+        break;
+      case "workbench.action.terminal.newInNewWindow":
+        await execCommand("workbench.action.terminal.new");
+        break;
+      case "workbench.action.openLicenseUrl":
+        await openFile("LICENSE").catch(() => notify("MIT License © 2026 Lube Language Contributors"));
+        break;
+      case "update.showCurrentReleaseNotes":
+      case "lube.openDocs":
+        await openFile("README.md").catch(() => {});
+        break;
+      case "workbench.action.openWalkthrough":
+      case "welcome.showAllWalkthroughs":
+        openSpecialTab("welcome", "Welcome");
+        break;
+      case "workbench.action.openOnlineServicesSettings":
+      case "workbench.action.openTelemetrySettings":
+      case "workbench.profiles.actions.manageProfiles":
+        openSpecialTab("settings", "Settings");
+        break;
       case "workbench.action.reloadWindow": location.reload(); break;
       case "workbench.action.installCommandLine": {
         const res = await rpc("cli.installPath");
@@ -1255,25 +1385,48 @@
   }
 
   /* ---------------- Rendering ---------------- */
+  function isMenuItemChecked(it) {
+    if (!it) return false;
+    switch (it.command) {
+      case "workbench.action.toggleAutoSave": return S.settings["files.autoSave"] && S.settings["files.autoSave"] !== "off";
+      case "workbench.action.toggleMenuBar": return S.menuBarVisible !== false;
+      case "workbench.action.toggleSidebarVisibility": return !!S.sidebarVisible;
+      case "workbench.action.toggleAuxiliaryBar": return !!S.auxVisible;
+      case "workbench.action.toggleStatusbarVisibility": return S.statusBarVisible !== false;
+      case "workbench.action.togglePanel": return !!S.panelVisible;
+      case "editor.action.toggleMinimap": return S.settings["editor.minimap.enabled"] !== false;
+      case "breadcrumbs.toggle": return S.settings["breadcrumbs.enabled"] !== false;
+      case "editor.action.toggleWordWrap": return S.settings["editor.wordWrap"] === "on";
+      case "workbench.action.activityBarLocation.default": return S.activityBarVisible !== false;
+      case "workbench.action.toggleActivityBarVisibility": return S.activityBarVisible === false;
+      default: return !!it.checked;
+    }
+  }
+
   function renderMenuItemsHtml(items) {
+    const chkSvg = I.check.replace('width="16" height="16"', 'width="13" height="13"');
     return (items || []).map(it => {
       if (it.separator) return `<div class="menu-sep"></div>`;
+      const checked = isMenuItemChecked(it);
+      const dispLabel = (it.command && it.command.startsWith("open_recent:") && it.label.length > 48)
+        ? ("…" + it.label.slice(-46))
+        : it.label;
       if (it.submenu) {
-        return `<div class="menu-item">
-          <span>${esc(it.label)}</span>
+        return `<div class="menu-item has-submenu" title="${esc(it.label)}">
+          <span class="menu-item-left"><span class="menu-check">${checked ? chkSvg : ""}</span><span>${esc(dispLabel)}</span></span>
           <span class="accel">${I.chevronRight}</span>
           <div class="submenu-panel">${renderMenuItemsHtml(it.submenu)}</div>
         </div>`;
       }
-      return `<div class="menu-item" ${it.winId ? `data-focuswin="${it.winId}"` : `data-cmd="${esc(it.command || "")}"`}>
-        <span>${esc(it.label)}</span>
+      return `<div class="menu-item" ${it.winId ? `data-focuswin="${it.winId}"` : `data-cmd="${esc(it.command || "")}"`} title="${esc(it.label)}">
+        <span class="menu-item-left"><span class="menu-check">${checked ? chkSvg : ""}</span><span>${esc(dispLabel)}</span></span>
         <span class="accel">${esc(it.accel || "")}</span>
       </div>`;
     }).join("");
   }
 
   function renderTitleBar() {
-    const menusHtml = (S.menus || []).map((m, idx) => `
+    const menusHtml = S.menuBarVisible === false ? "" : (S.menus || []).map((m, idx) => `
       <div class="menu-top ${S.openMenuIdx === idx ? "open" : ""}" data-midx="${idx}">
         ${esc(m.title)}
       </div>
@@ -3845,7 +3998,8 @@
           ...menuItems,
           { separator: true },
           ...S.openWindows.map(w => ({
-            label: `${w.active ? "✓ " : "   "}${w.title || "Lube Code"}`,
+            label: w.title || "Lube Code",
+            checked: !!w.active,
             winId: w.id
           }))
         ];
@@ -3947,6 +4101,25 @@
     if (qb) qb.onclick = () => closeQuickInput(true);
     const cb = document.getElementById("ctx-backdrop");
     if (cb) cb.onclick = () => { S.ctxMenu = null; renderOverlays(); };
+
+    document.querySelectorAll(".menu-dropdown .menu-item.has-submenu").forEach(mi => {
+      mi.onmouseenter = () => {
+        const panel = mi.querySelector(":scope > .submenu-panel");
+        if (!panel) return;
+        panel.style.top = "-4px";
+        panel.style.left = "100%";
+        panel.style.right = "auto";
+        const pr = panel.getBoundingClientRect();
+        if (pr.bottom > window.innerHeight - 10) {
+          const shift = Math.round((window.innerHeight - 10) - pr.bottom);
+          panel.style.top = `${-4 + shift}px`;
+        }
+        if (pr.right > window.innerWidth - 10) {
+          panel.style.left = "auto";
+          panel.style.right = "100%";
+        }
+      };
+    });
 
     const qinp = document.getElementById("qi-input");
     if (qinp && S.quickInput) {
@@ -5590,10 +5763,18 @@
       if (key === "s") { e.preventDefault(); execCommand("workbench.action.openGlobalKeybindings"); return; }
       if (key === "z") { e.preventDefault(); execCommand("workbench.action.toggleZenMode"); return; }
       if (key === "w") { e.preventDefault(); execCommand("workbench.action.closeAllEditors"); return; }
+      if (key === "f") { e.preventDefault(); execCommand("workbench.action.closeFolder"); return; }
     }
     if (meta && !e.shiftKey && !e.altKey && key === "k") {
       chordPending = "k";
       setTimeout(() => { chordPending = ""; }, 1200);
+      return;
+    }
+    if (meta && e.shiftKey && key === "t") { e.preventDefault(); execCommand("workbench.action.reopenClosedEditor"); return; }
+    if (meta && !e.shiftKey && !e.altKey && ["1", "2", "3", "4", "5"].includes(key)) {
+      e.preventDefault();
+      const cmds = ["workbench.action.focusFirstEditorGroup", "workbench.action.focusSecondEditorGroup", "workbench.action.focusThirdEditorGroup", "workbench.action.focusFourthEditorGroup", "workbench.action.focusFifthEditorGroup"];
+      execCommand(cmds[Number(key) - 1]);
       return;
     }
     if (e.key === "F1" || (meta && e.shiftKey && key === "p")) { e.preventDefault(); openCommandPalette(">"); return; }
@@ -6037,6 +6218,10 @@
         for (const k of Object.keys(S.webviewRequested)) {
           if (!S.webviewGens[k]) delete S.webviewRequested[k];
         }
+        renderWorkbench();
+      } else if (msg.type === "recent_cleared") {
+        S.recent = [];
+        S.menus = msg.menus || S.menus;
         renderWorkbench();
       } else if (msg.type === "command") {
         execCommand(msg.command, msg.arg);

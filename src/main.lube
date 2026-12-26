@@ -134,6 +134,13 @@ fn handle_native_events(&app, evs: List) {
             }
           }
         }
+      } else if ev.data.starts_with("open_recent:") {
+        imut rp = ev.data.slice(12)
+        if rp != "" { switch_active_window_workspace(&app, rp) }
+      } else if ev.data == "workbench.action.clearRecentFiles" {
+        clear_recent_workspaces()
+        if app.win_id > 0 { try { lcode_os.menu_set(build_native_menus()) } catch _ {} }
+        ws_broadcast(&app, {type: "recent_cleared", menus: build_native_menus()})
       } else {
         ws_broadcast(&app, {type: "command", command: ev.data})
       }

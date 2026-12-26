@@ -1,5 +1,49 @@
-// menus_commands.lube - Complete 1:1 VS Code Menu Bar & 130+ Command Registry
+// menus_commands.lube - Exact 1:1 Visual Studio Code macOS Menu Bar Hierarchy & Command Registry
 fn build_native_menus(): List {
+  imut recents = load_recent_workspaces()
+  mut open_recent_items = [
+    {label: "Reopen Closed Editor", command: "workbench.action.reopenClosedEditor", key: "t", mods: ["cmd", "shift"], accel: "⇧⌘T"},
+    {separator: true}
+  ]
+  mut r_count = 0
+  for r in recents {
+    if r != "" and r != "/" and r_count < 10 {
+      open_recent_items.push({
+        label: r,
+        command: "open_recent:{r}"
+      })
+      r_count += 1
+    }
+  }
+  if r_count > 0 {
+    open_recent_items.push({separator: true})
+  }
+  open_recent_items.push({label: "More...", command: "workbench.action.openRecent", key: "r", mods: ["ctrl"], accel: "⌃R"})
+  open_recent_items.push({separator: true})
+  open_recent_items.push({label: "Clear Recently Opened...", command: "workbench.action.clearRecentFiles"})
+
+  imut preferences_submenu = [
+    {label: "Profiles", command: "workbench.profiles.actions.manageProfiles"},
+    {label: "Settings", command: "workbench.action.openSettings", key: ",", mods: ["cmd"], accel: "⌘,"},
+    {label: "Extensions", command: "workbench.view.extensions", key: "x", mods: ["cmd", "shift"], accel: "⇧⌘X"},
+    {label: "Keyboard Shortcuts", command: "workbench.action.openGlobalKeybindings", accel: "⌘K ⌘S"},
+    {label: "Snippets", command: "workbench.action.openSnippets"},
+    {label: "Tasks", command: "workbench.action.tasks.configureTaskRunner"},
+    {
+      label: "Themes",
+      submenu: [
+        {label: "Color Theme", command: "workbench.action.selectTheme", accel: "⌘K ⌘T"},
+        {label: "File Icon Theme", command: "workbench.action.selectIconTheme"},
+        {label: "Product Icon Theme", command: "workbench.action.selectProductIconTheme"}
+      ]
+    },
+    {separator: true},
+    {label: "Online Services Settings", command: "workbench.action.openOnlineServicesSettings"},
+    {label: "Telemetry Settings", command: "workbench.action.openTelemetrySettings"},
+    {separator: true},
+    {label: "Backup and Sync Settings...", command: "workbench.userDataSync.actions.turnOn"}
+  ]
+
   return [
     {
       title: "Lube Code",
@@ -7,15 +51,16 @@ fn build_native_menus(): List {
         {label: "About Lube Code", command: "workbench.action.showAboutDialog"},
         {label: "Check for Updates...", command: "update.checkForUpdate"},
         {separator: true},
-        {label: "Settings...", command: "workbench.action.openSettings", key: ",", mods: ["cmd"], accel: "⌘,"},
-        {label: "Open Settings (JSON)", command: "workbench.action.openSettingsJson"},
-        {label: "Extensions", command: "workbench.view.extensions", key: "x", mods: ["cmd", "shift"], accel: "⇧⌘X"},
-        {label: "Keyboard Shortcuts", command: "workbench.action.openGlobalKeybindings", accel: "⌘K ⌘S"},
-        {label: "Configure User Snippets", command: "workbench.action.openSnippets"},
-        {label: "Color Theme...", command: "workbench.action.selectTheme", accel: "⌘K ⌘T"},
-        {label: "File Icon Theme...", command: "workbench.action.selectIconTheme"},
+        {
+          label: "Settings...",
+          submenu: preferences_submenu
+        },
         {separator: true},
-        {label: "Install 'lcode' Command in PATH", command: "workbench.action.installCommandLine"},
+        {
+          label: "Services",
+          role: "services",
+          submenu: []
+        },
         {separator: true},
         {label: "Hide Lube Code", selector: "hide:", key: "h", mods: ["cmd"], accel: "⌘H"},
         {label: "Hide Others", selector: "hideOtherApplications:", key: "h", mods: ["cmd", "alt"], accel: "⌥⌘H"},
@@ -28,23 +73,45 @@ fn build_native_menus(): List {
       title: "File",
       items: [
         {label: "New Text File", command: "workbench.action.files.newUntitledFile", key: "n", mods: ["cmd"], accel: "⌘N"},
-        {label: "New File...", command: "explorer.newFile"},
-        {label: "New Folder...", command: "explorer.newFolder"},
+        {label: "New File...", command: "explorer.newFile", key: "n", mods: ["ctrl", "alt", "cmd"], accel: "⌃⌥⌘N"},
         {label: "New Window", command: "workbench.action.newWindow", key: "n", mods: ["cmd", "shift"], accel: "⇧⌘N"},
+        {
+          label: "New Window with Profile",
+          submenu: [
+            {label: "New Profile...", command: "workbench.profiles.actions.createProfile"},
+            {separator: true},
+            {label: "Default", command: "workbench.action.newWindow", checked: true}
+          ]
+        },
         {separator: true},
         {label: "Open...", command: "workbench.action.files.openFileFolder", key: "o", mods: ["cmd"], accel: "⌘O"},
         {label: "Open Folder...", command: "workbench.action.files.openFolder"},
-        {label: "Open Recent...", command: "workbench.action.openRecent", key: "r", mods: ["ctrl"], accel: "⌃R"},
+        {label: "Open Workspace from File...", command: "workbench.action.openWorkspace"},
+        {
+          label: "Open Recent",
+          submenu: open_recent_items
+        },
+        {separator: true},
+        {label: "Add Folder to Workspace...", command: "workbench.action.addRootFolder"},
+        {label: "Save Workspace As...", command: "workbench.action.saveWorkspaceAs"},
+        {label: "Duplicate Workspace", command: "workbench.action.duplicateWorkspaceInNewWindow"},
         {separator: true},
         {label: "Save", command: "workbench.action.files.save", key: "s", mods: ["cmd"], accel: "⌘S"},
         {label: "Save As...", command: "workbench.action.files.saveAs", key: "s", mods: ["cmd", "shift"], accel: "⇧⌘S"},
         {label: "Save All", command: "workbench.action.files.saveAll", key: "s", mods: ["cmd", "alt"], accel: "⌥⌘S"},
         {separator: true},
+        {
+          label: "Share",
+          submenu: [
+            {label: "Export Profile (Default)...", command: "workbench.profiles.actions.exportProfile"}
+          ]
+        },
+        {separator: true},
         {label: "Auto Save", command: "workbench.action.toggleAutoSave"},
         {label: "Revert File", command: "workbench.action.files.revert"},
         {separator: true},
         {label: "Close Editor", command: "workbench.action.closeActiveEditor", key: "w", mods: ["cmd"], accel: "⌘W"},
-        {label: "Close All Editors", command: "workbench.action.closeAllEditors", accel: "⌘K ⌘W"},
+        {label: "Close Folder", command: "workbench.action.closeFolder", accel: "⌘K F"},
         {label: "Close Window", command: "workbench.action.closeWindow", key: "w", mods: ["cmd", "shift"], accel: "⇧⌘W"}
       ]
     },
@@ -56,6 +123,13 @@ fn build_native_menus(): List {
         {separator: true},
         {label: "Cut", selector: "cut:", command: "editor.action.clipboardCutAction", key: "x", mods: ["cmd"], accel: "⌘X"},
         {label: "Copy", selector: "copy:", command: "editor.action.clipboardCopyAction", key: "c", mods: ["cmd"], accel: "⌘C"},
+        {
+          label: "Copy As",
+          submenu: [
+            {label: "Copy Path", command: "copyFilePath", key: "c", mods: ["cmd", "alt"], accel: "⌥⌘C"},
+            {label: "Copy Relative Path", command: "copyRelativeFilePath", key: "c", mods: ["cmd", "alt", "shift"], accel: "⇧⌥⌘C"}
+          ]
+        },
         {label: "Paste", selector: "paste:", command: "editor.action.clipboardPasteAction", key: "v", mods: ["cmd"], accel: "⌘V"},
         {separator: true},
         {label: "Find", command: "actions.find", key: "f", mods: ["cmd"], accel: "⌘F"},
@@ -66,7 +140,7 @@ fn build_native_menus(): List {
         {separator: true},
         {label: "Toggle Line Comment", command: "editor.action.commentLine", key: "/", mods: ["cmd"], accel: "⌘/"},
         {label: "Toggle Block Comment", command: "editor.action.blockComment", key: "a", mods: ["alt", "shift"], accel: "⇧⌥A"},
-        {label: "Format Document", command: "editor.action.formatDocument", key: "f", mods: ["alt", "shift"], accel: "⇧⌥F"}
+        {label: "Emmet: Expand Abbreviation", command: "editor.emmet.action.expandAbbreviation", accel: "Tab"}
       ]
     },
     {
@@ -86,7 +160,11 @@ fn build_native_menus(): List {
         {label: "Add Cursor Below", command: "editor.action.insertCursorBelow", key: "down", mods: ["cmd", "alt"], accel: "⌥⌘↓"},
         {label: "Add Cursors to Line Ends", command: "editor.action.insertCursorAtEndOfEachLineSelected", key: "i", mods: ["alt", "shift"], accel: "⇧⌥I"},
         {label: "Add Next Occurrence", command: "editor.action.addSelectionToNextFindMatch", key: "d", mods: ["cmd"], accel: "⌘D"},
-        {label: "Select All Occurrences", command: "editor.action.selectHighlights", key: "l", mods: ["cmd", "shift"], accel: "⇧⌘L"}
+        {label: "Add Previous Occurrence", command: "editor.action.addSelectionToPreviousFindMatch"},
+        {label: "Select All Occurrences", command: "editor.action.selectHighlights", key: "l", mods: ["cmd", "shift"], accel: "⇧⌘L"},
+        {separator: true},
+        {label: "Switch to Cmd+Click for Multi-Cursor", command: "workbench.action.toggleMultiCursorModifier"},
+        {label: "Column Selection Mode", command: "editor.action.toggleColumnSelection"}
       ]
     },
     {
@@ -94,50 +172,116 @@ fn build_native_menus(): List {
       items: [
         {label: "Command Palette...", command: "workbench.action.showCommands", key: "p", mods: ["cmd", "shift"], accel: "⇧⌘P"},
         {label: "Open View...", command: "workbench.action.openView"},
-        {label: "Open in Agents", command: "workbench.action.openAgentsWindow", key: "a", mods: ["cmd", "shift"], accel: "⇧⌘A"},
         {separator: true},
         {
           label: "Appearance",
           submenu: [
             {label: "Full Screen", selector: "toggleFullScreen:", command: "workbench.action.toggleFullScreen", key: "f", mods: ["cmd", "ctrl"], accel: "⌃⌘F"},
             {label: "Zen Mode", command: "workbench.action.toggleZenMode", accel: "⌘K Z"},
+            {label: "Centered Layout", command: "workbench.action.toggleCenteredLayout"},
             {separator: true},
-            {label: "Primary Side Bar", command: "workbench.action.toggleSidebarVisibility", key: "b", mods: ["cmd"], accel: "⌘B"},
+            {label: "Menu Bar", command: "workbench.action.toggleMenuBar", checked: true},
+            {label: "Primary Side Bar", command: "workbench.action.toggleSidebarVisibility", key: "b", mods: ["cmd"], accel: "⌘B", checked: true},
             {label: "Secondary Side Bar", command: "workbench.action.toggleAuxiliaryBar", key: "b", mods: ["cmd", "alt"], accel: "⌥⌘B"},
-            {label: "Status Bar", command: "workbench.action.toggleStatusbarVisibility"},
-            {label: "Activity Bar", command: "workbench.action.toggleActivityBarVisibility"},
+            {label: "Status Bar", command: "workbench.action.toggleStatusbarVisibility", checked: true},
             {label: "Panel", command: "workbench.action.togglePanel", key: "j", mods: ["cmd"], accel: "⌘J"},
             {separator: true},
-            {label: "Minimap", command: "editor.action.toggleMinimap"},
-            {label: "Breadcrumbs", command: "breadcrumbs.toggle"},
-            {label: "Render Whitespace", command: "editor.action.toggleRenderWhitespace"}
+            {label: "Move Primary Side Bar Right", command: "workbench.action.toggleSidebarPosition"},
+            {
+              label: "Activity Bar Position",
+              submenu: [
+                {label: "Default", command: "workbench.action.activityBarLocation.default", checked: true},
+                {label: "Top", command: "workbench.action.activityBarLocation.top"},
+                {label: "Bottom", command: "workbench.action.activityBarLocation.bottom"},
+                {label: "Hidden", command: "workbench.action.toggleActivityBarVisibility"}
+              ]
+            },
+            {
+              label: "Panel Position",
+              submenu: [
+                {label: "Bottom", command: "workbench.action.positionPanelBottom", checked: true},
+                {label: "Left", command: "workbench.action.positionPanelLeft"},
+                {label: "Right", command: "workbench.action.positionPanelRight"},
+                {label: "Top", command: "workbench.action.positionPanelTop"}
+              ]
+            },
+            {
+              label: "Align Panel",
+              submenu: [
+                {label: "Center", command: "workbench.action.alignPanelCenter", checked: true},
+                {label: "Justify", command: "workbench.action.alignPanelJustify"},
+                {label: "Left", command: "workbench.action.alignPanelLeft"},
+                {label: "Right", command: "workbench.action.alignPanelRight"}
+              ]
+            },
+            {
+              label: "Tab Bar",
+              submenu: [
+                {label: "Multiple Tabs", command: "workbench.action.showMultipleEditorTabs", checked: true},
+                {label: "Single Tab", command: "workbench.action.showEditorTab"},
+                {label: "Hidden", command: "workbench.action.hideEditorTabs"}
+              ]
+            },
+            {
+              label: "Editor Actions Position",
+              submenu: [
+                {label: "Tab Bar", command: "workbench.action.editorActionsDefault", checked: true},
+                {label: "Title Bar", command: "workbench.action.editorActionsTitleBar"},
+                {label: "Hidden", command: "workbench.action.hideEditorActions"}
+              ]
+            },
+            {separator: true},
+            {label: "Minimap", command: "editor.action.toggleMinimap", checked: true},
+            {label: "Breadcrumbs", command: "breadcrumbs.toggle", checked: true},
+            {label: "Sticky Scroll", command: "editor.action.toggleStickyScroll"},
+            {label: "Render Whitespace", command: "editor.action.toggleRenderWhitespace"},
+            {label: "Render Control Characters", command: "editor.action.toggleRenderControlCharacter"},
+            {separator: true},
+            {label: "Zoom In", command: "workbench.action.zoomIn", key: "=", mods: ["cmd"], accel: "⌘="},
+            {label: "Zoom Out", command: "workbench.action.zoomOut", key: "-", mods: ["cmd"], accel: "⌘-"},
+            {label: "Reset Zoom", command: "workbench.action.zoomReset", key: "0", mods: ["cmd"], accel: "⌘0"}
           ]
         },
         {
           label: "Editor Layout",
           submenu: [
-            {label: "Split Editor Right", command: "workbench.action.splitEditor", key: "\\", mods: ["cmd"], accel: "⌘\\"},
-            {label: "Close Split Editor Group", command: "workbench.action.joinTwoGroups"},
-            {label: "Compare Active File With...", command: "workbench.files.action.compareFileWith"}
+            {label: "Split Up", command: "workbench.action.splitEditorUp"},
+            {label: "Split Down", command: "workbench.action.splitEditorDown"},
+            {label: "Split Left", command: "workbench.action.splitEditorLeft"},
+            {label: "Split Right", command: "workbench.action.splitEditor", key: "\\", mods: ["cmd"], accel: "⌘\\"},
+            {separator: true},
+            {label: "Split in Group", command: "workbench.action.splitEditorInGroup", accel: "⌘K ⇧⌘\\"},
+            {separator: true},
+            {label: "Move Editor into New Window", command: "workbench.action.moveEditorToNewWindow"},
+            {label: "Copy Editor into New Window", command: "workbench.action.copyEditorToNewWindow"},
+            {separator: true},
+            {label: "Single", command: "workbench.action.editorLayoutSingle"},
+            {label: "Two Columns", command: "workbench.action.editorLayoutTwoColumns"},
+            {label: "Three Columns", command: "workbench.action.editorLayoutThreeColumns"},
+            {label: "Two Rows", command: "workbench.action.editorLayoutTwoRows"},
+            {label: "Three Rows", command: "workbench.action.editorLayoutThreeRows"},
+            {label: "Grid (2x2)", command: "workbench.action.editorLayoutTwoByTwoGrid"},
+            {label: "Two Rows Right", command: "workbench.action.editorLayoutTwoRowsRight"},
+            {label: "Two Columns Bottom", command: "workbench.action.editorLayoutTwoColumnsBottom"},
+            {separator: true},
+            {label: "Flip Layout", command: "workbench.action.toggleEditorGroupLayout"}
           ]
         },
         {separator: true},
         {label: "Explorer", command: "workbench.view.explorer", key: "e", mods: ["cmd", "shift"], accel: "⇧⌘E"},
         {label: "Search", command: "workbench.view.search", accel: "⇧⌘F"},
         {label: "Source Control", command: "workbench.view.scm", key: "g", mods: ["ctrl", "shift"], accel: "⌃⇧G"},
-        {label: "Run and Debug", command: "workbench.view.debug", key: "d", mods: ["cmd", "shift"], accel: "⇧⌘D"},
+        {label: "Run", command: "workbench.view.debug", key: "d", mods: ["cmd", "shift"], accel: "⇧⌘D"},
         {label: "Extensions", command: "workbench.view.extensions", accel: "⇧⌘X"},
+        {label: "Testing", command: "workbench.view.testing.focus"},
+        {label: "Chat", command: "workbench.panel.chat.view.copilot.focus", key: "i", mods: ["cmd", "ctrl"], accel: "⌃⌘I"},
         {separator: true},
         {label: "Problems", command: "workbench.actions.view.problems", key: "m", mods: ["cmd", "shift"], accel: "⇧⌘M"},
         {label: "Output", command: "workbench.action.output.toggleOutput", key: "u", mods: ["cmd", "shift"], accel: "⇧⌘U"},
         {label: "Debug Console", command: "workbench.debug.action.toggleRepl", key: "y", mods: ["cmd", "shift"], accel: "⇧⌘Y"},
         {label: "Terminal", command: "workbench.action.terminal.toggleTerminal", key: "`", mods: ["ctrl"], accel: "⌃`"},
         {separator: true},
-        {label: "Word Wrap", command: "editor.action.toggleWordWrap", key: "z", mods: ["alt"], accel: "⌥Z"},
-        {label: "Open Markdown Preview", command: "markdown.showPreview", key: "v", mods: ["cmd", "shift"], accel: "⇧⌘V"},
-        {label: "Zoom In", command: "workbench.action.zoomIn", key: "=", mods: ["cmd"], accel: "⌘="},
-        {label: "Zoom Out", command: "workbench.action.zoomOut", key: "-", mods: ["cmd"], accel: "⌘-"},
-        {label: "Reset Zoom", command: "workbench.action.zoomReset", key: "0", mods: ["cmd"], accel: "⌘0"}
+        {label: "Word Wrap", command: "editor.action.toggleWordWrap", key: "z", mods: ["alt"], accel: "⌥Z"}
       ]
     },
     {
@@ -145,20 +289,61 @@ fn build_native_menus(): List {
       items: [
         {label: "Back", command: "workbench.action.navigateBack", key: "-", mods: ["ctrl"], accel: "⌃-"},
         {label: "Forward", command: "workbench.action.navigateForward", key: "-", mods: ["ctrl", "shift"], accel: "⌃⇧-"},
+        {label: "Last Edit Location", command: "workbench.action.navigateToLastEditLocation", accel: "⌘K ⌘Q"},
         {separator: true},
-        {label: "Next Editor", command: "workbench.action.nextEditor", key: "]", mods: ["cmd", "shift"], accel: "⇧⌘]"},
-        {label: "Previous Editor", command: "workbench.action.previousEditor", key: "[", mods: ["cmd", "shift"], accel: "⇧⌘["},
+        {
+          label: "Switch Editor",
+          submenu: [
+            {label: "Next Editor", command: "workbench.action.nextEditor", key: "]", mods: ["cmd", "shift"], accel: "⇧⌘]"},
+            {label: "Previous Editor", command: "workbench.action.previousEditor", key: "[", mods: ["cmd", "shift"], accel: "⇧⌘["},
+            {separator: true},
+            {label: "Next Used Editor", command: "workbench.action.openNextRecentlyUsedEditor", accel: "⌃Tab"},
+            {label: "Previous Used Editor", command: "workbench.action.openPreviousRecentlyUsedEditor", accel: "⌃⇧Tab"},
+            {separator: true},
+            {label: "Next Editor in Group", command: "workbench.action.nextEditorInGroup", accel: "⌘K ⌥⌘→"},
+            {label: "Previous Editor in Group", command: "workbench.action.previousEditorInGroup", accel: "⌘K ⌥⌘←"},
+            {separator: true},
+            {label: "Next Used Editor in Group", command: "workbench.action.openNextRecentlyUsedEditorInGroup"},
+            {label: "Previous Used Editor in Group", command: "workbench.action.openPreviousRecentlyUsedEditorInGroup"}
+          ]
+        },
+        {
+          label: "Switch Group",
+          submenu: [
+            {label: "Group 1", command: "workbench.action.focusFirstEditorGroup", key: "1", mods: ["cmd"], accel: "⌘1"},
+            {label: "Group 2", command: "workbench.action.focusSecondEditorGroup", key: "2", mods: ["cmd"], accel: "⌘2"},
+            {label: "Group 3", command: "workbench.action.focusThirdEditorGroup", key: "3", mods: ["cmd"], accel: "⌘3"},
+            {label: "Group 4", command: "workbench.action.focusFourthEditorGroup", key: "4", mods: ["cmd"], accel: "⌘4"},
+            {label: "Group 5", command: "workbench.action.focusFifthEditorGroup", key: "5", mods: ["cmd"], accel: "⌘5"},
+            {separator: true},
+            {label: "Next Group", command: "workbench.action.focusNextGroup"},
+            {label: "Previous Group", command: "workbench.action.focusPreviousGroup"},
+            {separator: true},
+            {label: "Group Left", command: "workbench.action.focusLeftGroup", accel: "⌘K ⌘←"},
+            {label: "Group Right", command: "workbench.action.focusRightGroup", accel: "⌘K ⌘→"},
+            {label: "Group Above", command: "workbench.action.focusAboveGroup", accel: "⌘K ⌘↑"},
+            {label: "Group Below", command: "workbench.action.focusBelowGroup", accel: "⌘K ⌘↓"}
+          ]
+        },
         {separator: true},
         {label: "Go to File...", command: "workbench.action.quickOpen", key: "p", mods: ["cmd"], accel: "⌘P"},
         {label: "Go to Symbol in Workspace...", command: "workbench.action.showAllSymbols", key: "t", mods: ["cmd"], accel: "⌘T"},
+        {separator: true},
         {label: "Go to Symbol in Editor...", command: "workbench.action.gotoSymbol", key: "o", mods: ["cmd", "shift"], accel: "⇧⌘O"},
         {label: "Go to Definition", command: "editor.action.revealDefinition", key: "f12", mods: [], accel: "F12"},
+        {label: "Go to Declaration", command: "editor.action.revealDeclaration"},
+        {label: "Go to Type Definition", command: "editor.action.goToTypeDefinition"},
+        {label: "Go to Implementations", command: "editor.action.goToImplementation", key: "f12", mods: ["cmd"], accel: "⌘F12"},
         {label: "Go to References", command: "editor.action.goToReferences", key: "f12", mods: ["shift"], accel: "⇧F12"},
+        {separator: true},
         {label: "Go to Line/Column...", command: "workbench.action.gotoLine", key: "g", mods: ["ctrl"], accel: "⌃G"},
         {label: "Go to Bracket", command: "editor.action.jumpToBracket", key: "\\", mods: ["cmd", "shift"], accel: "⇧⌘\\"},
         {separator: true},
         {label: "Next Problem", command: "editor.action.marker.next", key: "f8", mods: [], accel: "F8"},
-        {label: "Previous Problem", command: "editor.action.marker.prev", key: "f8", mods: ["shift"], accel: "⇧F8"}
+        {label: "Previous Problem", command: "editor.action.marker.prev", key: "f8", mods: ["shift"], accel: "⇧F8"},
+        {separator: true},
+        {label: "Next Change", command: "editor.action.dirtydiff.next", key: "f3", mods: ["alt"], accel: "⌥F3"},
+        {label: "Previous Change", command: "editor.action.dirtydiff.previous", key: "f3", mods: ["alt", "shift"], accel: "⇧⌥F3"}
       ]
     },
     {
@@ -169,30 +354,51 @@ fn build_native_menus(): List {
         {label: "Stop Debugging", command: "workbench.action.debug.stop", key: "f5", mods: ["shift"], accel: "⇧F5"},
         {label: "Restart Debugging", command: "workbench.action.debug.restart", key: "f5", mods: ["cmd", "shift"], accel: "⇧⌘F5"},
         {separator: true},
-        {label: "Run Active Lube File", command: "lube.runFile"},
-        {label: "Run Lube File with Hot Reload", command: "lube.runFileHot"},
-        {label: "Build Lube Executable", command: "lube.buildFile"},
+        {label: "Open Configurations", command: "workbench.action.debug.configure"},
+        {label: "Add Configuration...", command: "debug.addConfiguration"},
         {separator: true},
         {label: "Step Over", command: "workbench.action.debug.stepOver", key: "f10", mods: [], accel: "F10"},
         {label: "Step Into", command: "workbench.action.debug.stepInto", key: "f11", mods: [], accel: "F11"},
         {label: "Step Out", command: "workbench.action.debug.stepOut", key: "f11", mods: ["shift"], accel: "⇧F11"},
-        {label: "Continue", command: "workbench.action.debug.continue"},
+        {label: "Continue", command: "workbench.action.debug.continue", accel: "F5"},
         {separator: true},
         {label: "Toggle Breakpoint", command: "editor.debug.action.toggleBreakpoint", key: "f9", mods: [], accel: "F9"},
-        {label: "Remove All Breakpoints", command: "workbench.debug.viewlet.action.removeAllBreakpoints"}
+        {
+          label: "New Breakpoint",
+          submenu: [
+            {label: "Conditional Breakpoint...", command: "editor.debug.action.conditionalBreakpoint"},
+            {label: "Edit Breakpoint...", command: "editor.debug.action.editBreakpoint"},
+            {label: "Inline Breakpoint", command: "editor.debug.action.toggleInlineBreakpoint", key: "f9", mods: ["shift"], accel: "⇧F9"},
+            {label: "Function Breakpoint...", command: "workbench.debug.viewlet.action.addFunctionBreakpointAction"},
+            {label: "Logpoint...", command: "editor.debug.action.addLogPoint"}
+          ]
+        },
+        {separator: true},
+        {label: "Enable All Breakpoints", command: "workbench.debug.viewlet.action.enableAllBreakpoints"},
+        {label: "Disable All Breakpoints", command: "workbench.debug.viewlet.action.disableAllBreakpoints"},
+        {label: "Remove All Breakpoints", command: "workbench.debug.viewlet.action.removeAllBreakpoints"},
+        {separator: true},
+        {label: "Install Additional Debuggers...", command: "debug.installAdditionalDebuggers"}
       ]
     },
     {
       title: "Terminal",
       items: [
         {label: "New Terminal", command: "workbench.action.terminal.new", key: "`", mods: ["ctrl", "shift"], accel: "⌃⇧`"},
-        {label: "Split Terminal", command: "workbench.action.terminal.split"},
-        {label: "Clear Terminal", command: "workbench.action.terminal.clear"},
-        {label: "Kill Active Terminal", command: "workbench.action.terminal.kill"},
+        {label: "Split Terminal", command: "workbench.action.terminal.split", key: "5", mods: ["ctrl", "shift"], accel: "⌃⇧5"},
+        {label: "New Terminal Window", command: "workbench.action.terminal.newInNewWindow", key: "`", mods: ["ctrl", "shift", "alt"], accel: "⌃⇧⌥`"},
         {separator: true},
         {label: "Run Task...", command: "workbench.action.tasks.runTask"},
         {label: "Run Build Task...", command: "workbench.action.tasks.build", key: "b", mods: ["cmd", "shift"], accel: "⇧⌘B"},
-        {label: "Run Test Task...", command: "workbench.action.tasks.test"}
+        {label: "Run Active File", command: "workbench.action.terminal.runActiveFile"},
+        {label: "Run Selected Text", command: "workbench.action.terminal.runSelectedText"},
+        {separator: true},
+        {label: "Show Running Tasks...", command: "workbench.action.tasks.showTasks"},
+        {label: "Restart Running Task...", command: "workbench.action.tasks.restartTask"},
+        {label: "Terminate Task...", command: "workbench.action.tasks.terminate"},
+        {separator: true},
+        {label: "Configure Tasks...", command: "workbench.action.tasks.configureTaskRunner"},
+        {label: "Configure Default Build Task...", command: "workbench.action.tasks.configureDefaultBuildTask"}
       ]
     },
     {
@@ -202,17 +408,14 @@ fn build_native_menus(): List {
         {label: "Zoom", selector: "performZoom:", command: "workbench.action.zoomWindow"},
         {label: "Tile Window to Left of Screen", command: "workbench.action.tileWindowLeft"},
         {label: "Tile Window to Right of Screen", command: "workbench.action.tileWindowRight"},
-        {label: "Maximize Window", command: "workbench.action.maximizeWindow"},
-        {label: "Center Window", command: "workbench.action.centerWindow"},
         {separator: true},
         {label: "Switch Window...", command: "workbench.action.switchWindow", key: "w", mods: ["ctrl"], accel: "⌃W"},
         {separator: true},
-        {label: "New Window", command: "workbench.action.newWindow", key: "n", mods: ["cmd", "shift"], accel: "⇧⌘N"},
-        {label: "Open in Agents", command: "workbench.action.openAgentsWindow", key: "a", mods: ["cmd", "shift"], accel: "⇧⌘A"},
-        {label: "Close Window", command: "workbench.action.closeWindow", key: "w", mods: ["cmd", "shift"], accel: "⇧⌘W"},
-        {separator: true},
-        {label: "Show Next Tab", command: "workbench.action.nextEditor", accel: "⇧⌘]"},
-        {label: "Show Previous Tab", command: "workbench.action.previousEditor", accel: "⇧⌘["},
+        {label: "New Tab", command: "workbench.action.files.newUntitledFile"},
+        {label: "Show Previous Tab", command: "workbench.action.previousEditor", accel: "⌃⇧Tab"},
+        {label: "Show Next Tab", command: "workbench.action.nextEditor", accel: "⌃Tab"},
+        {label: "Move Tab to New Window", command: "workbench.action.moveEditorToNewWindow"},
+        {label: "Merge All Windows", command: "workbench.action.joinTwoGroups"},
         {separator: true},
         {label: "Bring All to Front", selector: "arrangeInFront:", command: "workbench.action.bringAllToFront"}
       ]
@@ -222,11 +425,25 @@ fn build_native_menus(): List {
       items: [
         {label: "Welcome", command: "workbench.action.openWalkthrough"},
         {label: "Show All Commands", command: "workbench.action.showCommands", accel: "⇧⌘P"},
-        {label: "Keyboard Shortcuts Reference", command: "workbench.action.openGlobalKeybindings"},
-        {label: "Lube Language Documentation", command: "lube.openDocs"},
+        {label: "Documentation", command: "lube.openDocs"},
+        {label: "Editor Playground", command: "workbench.action.showInteractivePlayground"},
+        {label: "Open Walkthrough...", command: "welcome.showAllWalkthroughs"},
+        {label: "Show Release Notes", command: "update.showCurrentReleaseNotes"},
+        {label: "Ask @lcode", command: "workbench.panel.chat.view.copilot.focus"},
         {separator: true},
-        {label: "Process & Runtime Status", command: "workbench.action.openProcessExplorer"},
-        {label: "About Lube Code", command: "workbench.action.showAboutDialog"}
+        {label: "Keyboard Shortcuts Reference", command: "workbench.action.openGlobalKeybindings", accel: "⌘K ⌘R"},
+        {label: "Video Tutorials", command: "workbench.action.openVideoTutorialsUrl"},
+        {label: "Tips and Tricks", command: "workbench.action.openTipsAndTricksUrl"},
+        {separator: true},
+        {label: "Join Us on GitHub", command: "workbench.action.openYouTubeUrl"},
+        {label: "Search Feature Requests", command: "workbench.action.openRequestFeatureUrl"},
+        {label: "Report Issue", command: "workbench.action.openIssueReporter"},
+        {separator: true},
+        {label: "View License", command: "workbench.action.openLicenseUrl"},
+        {label: "Privacy Statement", command: "workbench.action.openPrivacyStatementUrl"},
+        {separator: true},
+        {label: "Toggle Developer Tools", command: "workbench.action.toggleDevTools", key: "i", mods: ["cmd", "alt"], accel: "⌥⌘I"},
+        {label: "Open Process Explorer", command: "workbench.action.openProcessExplorer"}
       ]
     }
   ]
@@ -237,8 +454,10 @@ fn _collect_menu_commands(menu_title: str, items: List, &out: List) {
     if has(it, "submenu") {
       _collect_menu_commands("{menu_title}: {it.label}", it.submenu, &out)
     } else if has(it, "command") {
+      imut cmd_id = str(it.command)
+      if cmd_id.starts_with("open_recent:") { continue }
       out.push({
-        command: it.command,
+        command: cmd_id,
         title: "{menu_title}: {it.label}",
         category: menu_title,
         keybinding: get(it, "accel", "")
@@ -252,8 +471,17 @@ fn get_all_commands(): List {
   for m in build_native_menus() {
     _collect_menu_commands(m.title, m.items, &cmds)
   }
-  // Additional VS Code commands not in top-level menu bar
   imut extras = [
+    {command: "workbench.action.openSettingsJson", title: "Preferences: Open User Settings (JSON)", category: "Preferences", keybinding: ""},
+    {command: "lube.runFile", title: "Lube: Run Active File", category: "Lube", keybinding: ""},
+    {command: "lube.runFileHot", title: "Lube: Run Active File with Hot Reload", category: "Lube", keybinding: ""},
+    {command: "lube.buildFile", title: "Lube: Build Standalone Executable", category: "Lube", keybinding: ""},
+    {command: "markdown.showPreview", title: "Markdown: Open Preview to the Side", category: "Markdown", keybinding: "⇧⌘V"},
+    {command: "workbench.action.closeAllEditors", title: "View: Close All Editors", category: "View", keybinding: "⌘K ⌘W"},
+    {command: "workbench.files.action.compareFileWith", title: "File: Compare Active File With...", category: "File", keybinding: ""},
+    {command: "workbench.action.terminal.clear", title: "Terminal: Clear", category: "Terminal", keybinding: ""},
+    {command: "workbench.action.terminal.kill", title: "Terminal: Kill the Active Terminal Instance", category: "Terminal", keybinding: ""},
+    {command: "editor.action.formatDocument", title: "Format Document", category: "Editor", keybinding: "⇧⌥F"},
     {command: "git.stageAll", title: "Git: Stage All Changes", category: "Git", keybinding: ""},
     {command: "git.unstageAll", title: "Git: Unstage All Changes", category: "Git", keybinding: ""},
     {command: "git.commit", title: "Git: Commit", category: "Git", keybinding: ""},
