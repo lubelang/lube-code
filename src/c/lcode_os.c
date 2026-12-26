@@ -1300,7 +1300,51 @@ static MacWin g_wins[MAX_WINS];
 static int g_next_win_id = 1;
 static id g_app = NULL;
 static id g_bridge = NULL;
+static id g_last_mouse_down_ev = NULL;
 static int g_cocoa_ready = 0;
+
+static void adjust_traffic_lights(id win) {
+    if (!win) return;
+    unsigned long smask = get_ulong(win, "styleMask");
+    if (smask & (1UL << 14)) return; /* Native macOS fullscreen manages traffic lights */
+    for (long bi = 0; bi <= 2; bi++) {
+        id btn = SEND(id(*)(id, SEL, unsigned long))(win, sel("standardWindowButton:"), (unsigned long)bi);
+        if (!btn) continue;
+        id sv = send_id(btn, "superview");
+        if (!sv) continue;
+        CRect sv_b = SEND(CRect(*)(id, SEL))(sv, sel("bounds"));
+        CRect bf = SEND(CRect(*)(id, SEL))(btn, sel("frame"));
+        signed char flipped = SEND(signed char(*)(id, SEL))(sv, sel("isFlipped"));
+        double target_top = (35.0 - bf.size.h) * 0.5;
+        double new_x = 14.0 + (double)bi * 20.0;
+        double new_y = flipped ? target_top : (sv_b.size.h - target_top - bf.size.h);
+        CPoint pt = { new_x, new_y };
+        SEND(void (*)(id, SEL, CPoint))(btn, sel("setFrameOrigin:"), pt);
+    }
+}
+
+static signed char lcode_webview_accepts_first_mouse(id self, SEL _cmd, id event) {
+    (void)self;
+    (void)_cmd;
+    (void)event;
+    return 1;
+}
+
+static signed char lcode_webview_mouse_down_can_move_window(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return 0;
+}
+
+static void lcode_webview_mouse_down(id self, SEL _cmd, id event) {
+    if (event) {
+        send_id(event, "retain");
+        if (g_last_mouse_down_ev) send_void(g_last_mouse_down_ev, "release");
+        g_last_mouse_down_ev = event;
+    }
+    struct objc_super sup = { self, objc_getClass("WKWebView") };
+    ((void (*)(struct objc_super *, SEL, id))objc_msgSendSuper)(&sup, _cmd, event);
+}
 
 static void bridge_on_menu(id self, SEL _cmd, id sender) {
     (void)self;
@@ -1319,14 +1363,42 @@ static void bridge_on_script_msg(id self, SEL _cmd, id controller, id message) {
     id body = send_id(message, "body");
     id wv = send_id(message, "webView");
     int wid = 0;
+    id win_obj = NULL;
     for (int i = 0; i < MAX_WINS; i++) {
         if (g_wins[i].used && g_wins[i].webview == wv) {
             wid = g_wins[i].id;
+            win_obj = g_wins[i].win;
             break;
         }
     }
     const char *s = utf8_of(body);
-    if (s) push_native_ev("ipc", s, wid);
+    if (!s) return;
+    if (strcmp(s, "__lcode_drag") == 0) {
+        if (win_obj && g_last_mouse_down_ev) {
+            unsigned long smask = get_ulong(win_obj, "styleMask");
+            unsigned long btns = get_ulong(cls("NSEvent"), "pressedMouseButtons");
+            if (!(smask & (1UL << 14)) && (btns & 1UL)) {
+                send_obj(win_obj, "performWindowDragWithEvent:", g_last_mouse_down_ev);
+            }
+        }
+        return;
+    }
+    if (strcmp(s, "__lcode_zoom") == 0) {
+        if (win_obj) {
+            send_obj(win_obj, "performZoom:", NULL);
+            adjust_traffic_lights(win_obj);
+        }
+        return;
+    }
+    push_native_ev("ipc", s, wid);
+}
+
+static void bridge_window_layout_sync(id self, SEL _cmd, id notif) {
+    (void)self;
+    (void)_cmd;
+    if (!notif) return;
+    id w = send_id(notif, "object");
+    if (w) adjust_traffic_lights(w);
 }
 
 static void bridge_window_will_close(id self, SEL _cmd, id notif) {
@@ -1410,6 +1482,18 @@ static int ensure_cocoa(void) {
     void *pool = ar_push();
     g_app = send_id(cls("NSApplication"), "sharedApplication");
     SEND(void (*)(id, SEL, long))(g_app, sel("setActivationPolicy:"), 0 /* Regular */);
+    send_bool(cls("NSWindow"), "setAllowsAutomaticWindowTabbing:", 0);
+
+    Class wvcls = objc_getClass("LCodeWebView");
+    if (!wvcls && objc_getClass("WKWebView")) {
+        wvcls = objc_allocateClassPair(objc_getClass("WKWebView"), "LCodeWebView", 0);
+        if (wvcls) {
+            class_addMethod(wvcls, sel("acceptsFirstMouse:"), (IMP)lcode_webview_accepts_first_mouse, "B@:@");
+            class_addMethod(wvcls, sel("mouseDownCanMoveWindow"), (IMP)lcode_webview_mouse_down_can_move_window, "B@:");
+            class_addMethod(wvcls, sel("mouseDown:"), (IMP)lcode_webview_mouse_down, "v@:@");
+            objc_registerClassPair(wvcls);
+        }
+    }
 
     Class bcls = objc_getClass("LCodeNativeBridge");
     if (!bcls) {
@@ -1417,6 +1501,9 @@ static int ensure_cocoa(void) {
         class_addMethod(bcls, sel("onMenuItem:"), (IMP)bridge_on_menu, "v@:@");
         class_addMethod(bcls, sel("userContentController:didReceiveScriptMessage:"), (IMP)bridge_on_script_msg, "v@:@@");
         class_addMethod(bcls, sel("windowWillClose:"), (IMP)bridge_window_will_close, "v@:@");
+        class_addMethod(bcls, sel("windowDidResize:"), (IMP)bridge_window_layout_sync, "v@:@");
+        class_addMethod(bcls, sel("windowDidBecomeKey:"), (IMP)bridge_window_layout_sync, "v@:@");
+        class_addMethod(bcls, sel("windowDidExitFullScreen:"), (IMP)bridge_window_layout_sync, "v@:@");
         class_addMethod(bcls, sel("application:openFiles:"), (IMP)bridge_app_open_files, "v@:@@");
         class_addMethod(bcls, sel("application:openFile:"), (IMP)bridge_app_open_file, "B@:@@");
         class_addMethod(bcls, sel("applicationDockMenu:"), (IMP)bridge_app_dock_menu, "@@:@");
@@ -1627,12 +1714,14 @@ static LubeValue fn_window_open(LubeVM *vm, int argc, const LubeValue *argv) {
 
     void *pool = ar_push();
     CRect rect = {{0, 0}, {w, h}};
-    /* Titled (1) | Closable (2) | Miniaturizable (4) | Resizable (8) */
-    unsigned long style = 1UL | 2UL | 4UL | 8UL;
+    /* Titled (1) | Closable (2) | Miniaturizable (4) | Resizable (8) | FullSizeContentView (1<<15) */
+    unsigned long style = 1UL | 2UL | 4UL | 8UL | (1UL << 15);
     id win = SEND(id(*)(id, SEL, CRect, unsigned long, unsigned long, signed char))(
         send_id(cls("NSWindow"), "alloc"),
         sel("initWithContentRect:styleMask:backing:defer:"), rect, style, 2UL, 0);
     send_bool(win, "setReleasedWhenClosed:", 0);
+    send_bool(win, "setTitlebarAppearsTransparent:", 1);
+    SEND(void (*)(id, SEL, long))(win, sel("setTitleVisibility:"), 1 /* NSWindowTitleHidden */);
     SEND(void (*)(id, SEL, unsigned long))(win, sel("setCollectionBehavior:"), 1UL << 7); /* FullScreenPrimary */
     send_obj(win, "setTitle:", ns_str(title));
     send_obj(win, "setDelegate:", g_bridge);
@@ -1652,8 +1741,10 @@ static LubeValue fn_window_open(LubeVM *vm, int argc, const LubeValue *argv) {
     id ucc = send_id(cfg, "userContentController");
     SEND(void (*)(id, SEL, id, id))(ucc, sel("addScriptMessageHandler:name:"), g_bridge, ns_str("lcode"));
 
+    id wv_class = cls("LCodeWebView");
+    if (!wv_class) wv_class = cls("WKWebView");
     id wv = SEND(id(*)(id, SEL, CRect, id))(
-        send_id(cls("WKWebView"), "alloc"), sel("initWithFrame:configuration:"), rect, cfg);
+        send_id(wv_class, "alloc"), sel("initWithFrame:configuration:"), rect, cfg);
     SEND(void (*)(id, SEL, unsigned long))(wv, sel("setAutoresizingMask:"), 2UL | 16UL);
     SEND(void (*)(id, SEL, id, id))(wv, sel("setValue:forKey:"), no_num, ns_str("drawsBackground"));
 
@@ -1665,6 +1756,7 @@ static LubeValue fn_window_open(LubeVM *vm, int argc, const LubeValue *argv) {
     SEND(id(*)(id, SEL, id))(wv, sel("loadRequest:"), req);
 
     send_obj(win, "makeKeyAndOrderFront:", NULL);
+    adjust_traffic_lights(win);
     send_bool(g_app, "activateIgnoringOtherApps:", 1);
     send_obj(win, "makeFirstResponder:", wv);
 
@@ -1752,6 +1844,7 @@ static LubeValue fn_window_set_title(LubeVM *vm, int argc, const LubeValue *argv
     if (!mw || !mw->open || !title) return lube->boolean(0);
     void *pool = ar_push();
     send_obj(mw->win, "setTitle:", ns_str(title));
+    adjust_traffic_lights(mw->win);
     ar_pop(pool);
     return lube->boolean(1);
 #else

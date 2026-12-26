@@ -180,7 +180,6 @@ fn build_native_menus(): List {
             {label: "Zen Mode", command: "workbench.action.toggleZenMode", accel: "⌘K Z"},
             {label: "Centered Layout", command: "workbench.action.toggleCenteredLayout"},
             {separator: true},
-            {label: "Menu Bar", command: "workbench.action.toggleMenuBar", checked: true},
             {label: "Primary Side Bar", command: "workbench.action.toggleSidebarVisibility", key: "b", mods: ["cmd"], accel: "⌘B", checked: true},
             {label: "Secondary Side Bar", command: "workbench.action.toggleAuxiliaryBar", key: "b", mods: ["cmd", "alt"], accel: "⌥⌘B"},
             {label: "Status Bar", command: "workbench.action.toggleStatusbarVisibility", checked: true},
@@ -406,16 +405,8 @@ fn build_native_menus(): List {
       items: [
         {label: "Minimize", selector: "performMiniaturize:", command: "workbench.action.minimizeWindow", key: "m", mods: ["cmd"], accel: "⌘M"},
         {label: "Zoom", selector: "performZoom:", command: "workbench.action.zoomWindow"},
-        {label: "Tile Window to Left of Screen", command: "workbench.action.tileWindowLeft"},
-        {label: "Tile Window to Right of Screen", command: "workbench.action.tileWindowRight"},
         {separator: true},
         {label: "Switch Window...", command: "workbench.action.switchWindow", key: "w", mods: ["ctrl"], accel: "⌃W"},
-        {separator: true},
-        {label: "New Tab", command: "workbench.action.files.newUntitledFile"},
-        {label: "Show Previous Tab", command: "workbench.action.previousEditor", accel: "⌃⇧Tab"},
-        {label: "Show Next Tab", command: "workbench.action.nextEditor", accel: "⌃Tab"},
-        {label: "Move Tab to New Window", command: "workbench.action.moveEditorToNewWindow"},
-        {label: "Merge All Windows", command: "workbench.action.joinTwoGroups"},
         {separator: true},
         {label: "Bring All to Front", selector: "arrangeInFront:", command: "workbench.action.bringAllToFront"}
       ]

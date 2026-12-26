@@ -8,6 +8,7 @@
   const IS_EMPTY_WINDOW_BOOT = (() => {
     try { return new URLSearchParams(location.search).get("empty") === "1"; } catch (_) { return false; }
   })();
+  const IS_NATIVE_MAC_WINDOW = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lcode);
 
   const S = {
     version: "0.1.0",
@@ -173,6 +174,9 @@
     ctxMenu: null,
     modalDialog: null,
     toasts: [],
+    settingsFilter: "",
+    settingsCategory: "commonly_used",
+    settingsScope: "user",
 
     hotCount: 0,
     lastHotFile: "ready",
@@ -1426,11 +1430,16 @@
   }
 
   function renderTitleBar() {
-    const menusHtml = S.menuBarVisible === false ? "" : (S.menus || []).map((m, idx) => `
-      <div class="menu-top ${S.openMenuIdx === idx ? "open" : ""}" data-midx="${idx}">
-        ${esc(m.title)}
-      </div>
-    `).join("");
+    const leftTitlebarHtml = IS_NATIVE_MAC_WINDOW
+      ? `<div class="mac-titlebar-left"></div>`
+      : `<div class="menubar">
+          <div class="menubar-logo" id="menubar-lube-logo" title="Lube Code">${I.logo}</div>
+          ${S.menuBarVisible === false ? "" : (S.menus || []).map((m, idx) => `
+            <div class="menu-top ${S.openMenuIdx === idx ? "open" : ""}" data-midx="${idx}">
+              ${esc(m.title)}
+            </div>
+          `).join("")}
+        </div>`;
 
     const canBack = S.navIdx > 0;
     const canFwd = S.navIdx >= 0 && S.navIdx + 1 < S.navHistory.length;
@@ -1439,10 +1448,7 @@
 
     return `
       <div class="wb-titlebar" id="wb-titlebar">
-        <div class="menubar">
-          <div class="menubar-logo" id="menubar-lube-logo" title="Lube Code">${I.logo}</div>
-          ${menusHtml}
-        </div>
+        ${leftTitlebarHtml}
         <div class="command-center">
           ${S.navControlsVisible !== false ? `
             <span class="cc-nav-btn ${canBack ? "enabled" : ""}" data-cmd="workbench.action.navigateBack" title="Go Back (⌃-)">${I.arrowLeft}</span>
@@ -1467,10 +1473,10 @@
         </div>
         <div class="titlebar-actions">
           ${S.layoutControlsVisible !== false ? `
-            <div class="tb-btn" id="btn-customize-layout" title="Customize Layout...">${I.layoutConfig}</div>
             <div class="tb-btn" data-cmd="workbench.action.toggleSidebarVisibility" title="Toggle Primary Side Bar (⌘B)">${S.sidebarVisible ? I.sidebarLeftOn : I.sidebarLeftOff}</div>
             <div class="tb-btn" data-cmd="workbench.action.togglePanel" title="Toggle Panel (⌘J)">${S.panelVisible ? I.panelBottomOn : I.panelBottomOff}</div>
             <div class="tb-btn" data-cmd="workbench.action.toggleAuxiliaryBar" title="Toggle Secondary Side Bar (⌥⌘B)">${S.auxVisible ? I.sidebarRightOn : I.sidebarRightOff}</div>
+            <div class="tb-btn" id="btn-customize-layout" title="Customize Layout...">${I.layoutConfig}</div>
           ` : ""}
         </div>
       </div>
@@ -2502,7 +2508,7 @@
   }
 
   function syncLiveWebviewBounds() {
-    const hasBlockingPopup = S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog;
+    const hasBlockingPopup = S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!(S.copilot && S.copilot.popover);
     const visibleSlots = new Map();
     if (!S.zenMode) {
       document.querySelectorAll(".wb-wv-slot[data-wvid]").forEach(slot => {
@@ -3125,31 +3131,125 @@
     `;
   }
 
+  const SETTINGS_CATEGORIES = [
+    { id: "commonly_used", label: "Commonly Used", match: k => ["files.autoSave", "editor.fontSize", "editor.fontFamily", "editor.tabSize", "editor.renderWhitespace", "editor.cursorStyle", "editor.wordWrap", "workbench.colorTheme"].includes(k) },
+    { id: "editor", label: "Text Editor", match: k => k.startsWith("editor.") },
+    { id: "editor_cursor", label: "Cursor", sub: true, match: k => k.startsWith("editor.cursor") },
+    { id: "editor_font", label: "Font", sub: true, match: k => k.startsWith("editor.font") || k === "editor.lineHeight" },
+    { id: "editor_formatting", label: "Formatting", sub: true, match: k => k.includes("format") || k === "editor.tabSize" || k === "editor.insertSpaces" },
+    { id: "editor_minimap", label: "Minimap", sub: true, match: k => k.startsWith("editor.minimap") },
+    { id: "files", label: "Files", sub: true, match: k => k.startsWith("files.") },
+    { id: "workbench", label: "Workbench", match: k => k.startsWith("workbench.") || k.startsWith("breadcrumbs.") },
+    { id: "workbench_appearance", label: "Appearance", sub: true, match: k => ["workbench.colorTheme", "workbench.iconTheme", "workbench.fontAliasing", "workbench.sideBar.location", "workbench.statusBar.visible", "workbench.activityBar.location"].includes(k) },
+    { id: "window", label: "Window", match: k => k.startsWith("window.") || k === "workbench.startupEditor" },
+    { id: "features", label: "Features", match: k => k.startsWith("terminal.") || k.startsWith("explorer.") || k.startsWith("search.") || k.startsWith("git.") },
+    { id: "features_terminal", label: "Terminal", sub: true, match: k => k.startsWith("terminal.") },
+    { id: "application", label: "Application", match: k => k.startsWith("http.") || k.startsWith("update.") || k === "workbench.fontAliasing" },
+    { id: "security", label: "Security", match: k => k.startsWith("security.") },
+    { id: "extensions", label: "Extensions", match: k => k.startsWith("lube.") || (!k.startsWith("editor.") && !k.startsWith("workbench.") && !k.startsWith("files.") && !k.startsWith("terminal.")) }
+  ];
+
+  const SETTINGS_DESCRIPTIONS = {
+    "files.autoSave": "Controls auto save of editors that have unsaved changes.",
+    "files.autoSaveDelay": "Controls the delay in ms after which an editor with unsaved changes is saved automatically.",
+    "files.exclude": "Configure glob patterns for excluding files and folders in Explorer and search.",
+    "editor.fontSize": "Controls the font size in pixels.",
+    "editor.fontFamily": "Controls the font family used in the code editor.",
+    "editor.fontWeight": "Controls the font weight. Accepts \"normal\" and \"bold\" keywords or values between 1 and 1000.",
+    "editor.lineHeight": "Controls the line height in pixels.",
+    "editor.tabSize": "The number of spaces a tab is equal to.",
+    "editor.insertSpaces": "Insert spaces when pressing Tab.",
+    "editor.wordWrap": "Controls how lines should wrap (\"off\" or \"on\").",
+    "editor.minimap.enabled": "Controls whether the minimap is shown.",
+    "editor.lineNumbers": "Controls the display of line numbers.",
+    "editor.renderWhitespace": "Controls how the editor should render whitespace characters.",
+    "editor.cursorBlinking": "Control the cursor animation style.",
+    "editor.cursorStyle": "Controls the cursor style in the editor.",
+    "editor.bracketPairColorization.enabled": "Controls whether bracket pair colorization is enabled.",
+    "editor.autoClosingBrackets": "Controls whether the editor should automatically close brackets after the user adds an opening bracket.",
+    "editor.formatOnSave": "Format a file on save.",
+    "workbench.colorTheme": "Specifies the color theme used in the workbench.",
+    "workbench.iconTheme": "Specifies the file icon theme used in the workbench.",
+    "workbench.fontAliasing": "Controls font aliasing method in the workbench (auto uses DPI-aware macOS CoreText smoothing).",
+    "workbench.sideBar.location": "Controls the location of the primary side bar and activity bar.",
+    "workbench.statusBar.visible": "Controls the visibility of the status bar at the bottom of the workbench.",
+    "workbench.activityBar.location": "Controls the location of the Activity Bar in the workbench.",
+    "workbench.startupEditor": "Controls which editor is shown at startup.",
+    "terminal.integrated.fontSize": "Controls the font size in pixels of the integrated terminal.",
+    "terminal.integrated.fontFamily": "Controls the font family of the integrated terminal.",
+    "terminal.integrated.defaultProfile.osx": "The default terminal profile on macOS.",
+    "terminal.integrated.scrollback": "Controls the maximum amount of lines the terminal keeps in its buffer.",
+    "lube.path": "Path to the Lube compiler and runtime executable."
+  };
+
+  function renderSettingsRowsListHtml() {
+    const allKeys = Object.keys(S.settings || {}).sort();
+    const q = (S.settingsFilter || "").trim().toLowerCase();
+    const activeCat = SETTINGS_CATEGORIES.find(c => c.id === S.settingsCategory) || SETTINGS_CATEGORIES[0];
+    const keys = allKeys.filter(k => {
+      if (q) {
+        const desc = (SETTINGS_DESCRIPTIONS[k] || "").toLowerCase();
+        return k.toLowerCase().includes(q) || desc.includes(q) || String(S.settings[k]).toLowerCase().includes(q);
+      }
+      return activeCat ? activeCat.match(k) : true;
+    });
+    if (!keys.length) {
+      return `<div style="padding:20px 10px;opacity:0.65;font-size:13px">No settings found matching your query.</div>`;
+    }
+    return keys.map(k => {
+      const val = S.settings[k];
+      const parts = k.split(".");
+      const catTitle = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
+      const leafTitle = parts.slice(1).map(p => p.replace(/([A-Z])/g, " $1").replace(/^./, c => c.toUpperCase())).join(": ");
+      const desc = SETTINGS_DESCRIPTIONS[k] || `Configure ${k}.`;
+      let ctrl = "";
+      if (typeof val === "boolean") {
+        ctrl = `<label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px"><input type="checkbox" data-setbool="${esc(k)}" ${val ? "checked" : ""}/> <span>${esc(desc)}</span></label>`;
+      } else if (k === "workbench.colorTheme") {
+        ctrl = `<select class="qi-input" style="max-width:300px" data-settheme="1">${S.themes.map(t => `<option value="${esc(t.id)}" ${t.id === val ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select>`;
+      } else if (typeof val === "number") {
+        ctrl = `<input class="qi-input" style="max-width:160px" type="number" data-setnum="${esc(k)}" value="${val}" />`;
+      } else if (typeof val === "string") {
+        ctrl = `<input class="qi-input" style="max-width:460px" type="text" data-setstr="${esc(k)}" value="${esc(val)}" />`;
+      } else {
+        ctrl = `<code style="opacity:0.78;font-family:var(--vscode-mono);font-size:12px">${esc(JSON.stringify(val))}</code>`;
+      }
+      return `
+        <div class="setting-row">
+          <div class="setting-key"><span>${esc(catTitle)}:</span> ${esc(leafTitle || k)}</div>
+          ${typeof val === "boolean" ? "" : `<div class="setting-desc">${esc(desc)}</div>`}
+          <div>${ctrl}</div>
+        </div>
+      `;
+    }).join("");
+  }
+
   function renderSettingsHtml() {
-    const keys = Object.keys(S.settings || {}).sort();
     return `
       <div class="settings-view">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
-          <h2>Settings (User — ~/.lcode/User/settings.json)</h2>
-          <button class="vs-btn secondary" data-cmd="workbench.action.openSettingsJson">Open Settings (JSON)</button>
+        <div class="vs-settings-header">
+          <div class="vs-settings-search-row">
+            <input id="settings-search-input" class="qi-input" style="flex:1" type="text" placeholder="Search settings" value="${esc(S.settingsFilter || "")}" autocomplete="off" spellcheck="false" />
+            <button class="vs-btn secondary" style="width:auto;white-space:nowrap;padding:6px 12px" data-cmd="workbench.action.openSettingsJson" title="Open Settings (JSON)">Open Settings (JSON)</button>
+          </div>
+          <div class="vs-settings-tabs-row">
+            <div class="vs-settings-scope-tabs">
+              <div class="vs-settings-scope-tab ${S.settingsScope !== "workspace" ? "active" : ""}" data-setscope="user">User</div>
+              <div class="vs-settings-scope-tab ${S.settingsScope === "workspace" ? "active" : ""}" data-setscope="workspace">Workspace</div>
+            </div>
+            <span style="font-size:11.5px;opacity:0.6">~/.lcode/User/settings.json</span>
+          </div>
         </div>
-        ${keys.map(k => {
-          const val = S.settings[k];
-          const parts = k.split(".");
-          let ctrl = "";
-          if (typeof val === "boolean") {
-            ctrl = `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" data-setbool="${esc(k)}" ${val ? "checked" : ""}/> Enabled</label>`;
-          } else if (k === "workbench.colorTheme") {
-            ctrl = `<select class="qi-input" style="max-width:280px" data-settheme="1">${S.themes.map(t => `<option value="${esc(t.id)}" ${t.id === val ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select>`;
-          } else if (typeof val === "number") {
-            ctrl = `<input class="qi-input" style="max-width:140px" type="number" data-setnum="${esc(k)}" value="${val}" />`;
-          } else if (typeof val === "string") {
-            ctrl = `<input class="qi-input" style="max-width:460px" type="text" data-setstr="${esc(k)}" value="${esc(val)}" />`;
-          } else {
-            ctrl = `<code style="opacity:0.75;font-family:var(--vscode-mono)">${esc(JSON.stringify(val))}</code>`;
-          }
-          return `<div class="setting-row"><div class="setting-key"><span>${esc(parts[0])}:</span>${esc(parts.slice(1).join(" › "))}</div><div>${ctrl}</div></div>`;
-        }).join("")}
+        <div class="vs-settings-body">
+          <div class="vs-settings-toc">
+            ${SETTINGS_CATEGORIES.map(c => `
+              <div class="vs-settings-toc-item ${c.sub ? "sub" : ""} ${!S.settingsFilter && S.settingsCategory === c.id ? "active" : ""}" data-setcat="${esc(c.id)}">${esc(c.label)}</div>
+            `).join("")}
+          </div>
+          <div class="vs-settings-main" id="vs-settings-rows-mount">
+            ${renderSettingsRowsListHtml()}
+          </div>
+        </div>
       </div>
     `;
   }
@@ -3864,7 +3964,7 @@
                 `).join("")}
               </div>
               <div class="ab-bottom">
-                <div class="ab-item" data-cmd="workbench.action.showAboutDialog" title="Accounts">${I.account}</div>
+                <div class="ab-item" id="btn-accounts-menu" title="Accounts">${I.account}</div>
                 <div class="ab-item" id="btn-gear-menu" title="Manage">${I.settings}</div>
               </div>
             </div>
@@ -4058,15 +4158,10 @@
     }
 
     if (S.ctxMenu) {
+      activeCtxActions = [];
       html += `
-        <div class="quick-input-backdrop" id="ctx-backdrop"></div>
-        <div class="ctx-menu" style="left:${S.ctxMenu.x}px;top:${S.ctxMenu.y}px">
-          ${S.ctxMenu.items.map((it, idx) => it.separator ? `<div class="menu-sep"></div>` : `
-            <div class="menu-item" data-ctxidx="${idx}">
-              <span>${esc(it.label)}</span>
-              <span class="accel">${esc(it.accel || "")}</span>
-            </div>
-          `).join("")}
+        <div class="ctx-menu" id="wb-ctx-menu" style="left:${S.ctxMenu.x}px;top:${S.ctxMenu.y}px">
+          ${renderCtxMenuItemsHtml(S.ctxMenu.items || [])}
         </div>
       `;
     }
@@ -4095,14 +4190,70 @@
   }
   function strId(v) { return String(v == null ? "" : v); }
 
+  let activeCtxActions = [];
+  let dismissedAnchorOnMouseDown = "";
+
+  function renderCtxMenuItemsHtml(items) {
+    const chkSvg = I.check.replace('width="16" height="16"', 'width="13" height="13"');
+    return (items || []).map(it => {
+      if (!it) return "";
+      if (it.separator) return `<div class="menu-sep"></div>`;
+      let rawLabel = String(it.label || "");
+      let checked = !!it.checked;
+      if (rawLabel.startsWith("✓ ")) {
+        checked = true;
+        rawLabel = rawLabel.slice(2);
+      } else if (rawLabel.startsWith("   ")) {
+        rawLabel = rawLabel.slice(3);
+      }
+      const disCls = it.enabled === false ? " disabled" : "";
+      if (Array.isArray(it.submenu)) {
+        return `<div class="menu-item has-submenu${disCls}">
+          <span class="menu-item-left"><span class="menu-check">${checked ? chkSvg : ""}</span><span>${esc(rawLabel)}</span></span>
+          <span class="accel">${I.chevronRight}</span>
+          <div class="submenu-panel">${renderCtxMenuItemsHtml(it.submenu)}</div>
+        </div>`;
+      }
+      const actIdx = activeCtxActions.length;
+      activeCtxActions.push(it.action || null);
+      return `<div class="menu-item${disCls}" data-ctxidx="${actIdx}">
+        <span class="menu-item-left"><span class="menu-check">${checked ? chkSvg : ""}</span><span>${esc(rawLabel)}</span></span>
+        <span class="accel">${esc(it.accel || "")}</span>
+      </div>`;
+    }).join("");
+  }
+
+  function toggleAnchorMenu(anchorId, x, y, items) {
+    if (dismissedAnchorOnMouseDown === anchorId) {
+      dismissedAnchorOnMouseDown = "";
+      return;
+    }
+    if (S.ctxMenu && S.ctxMenu.anchor === anchorId) {
+      S.ctxMenu = null;
+      renderOverlays();
+      return;
+    }
+    S.ctxMenu = { anchor: anchorId, x, y, items };
+    renderOverlays();
+  }
+
   /* ---------------- Event Binding ---------------- */
   function bindOverlayEvents() {
     const qb = document.getElementById("qi-backdrop");
     if (qb) qb.onclick = () => closeQuickInput(true);
-    const cb = document.getElementById("ctx-backdrop");
-    if (cb) cb.onclick = () => { S.ctxMenu = null; renderOverlays(); };
 
-    document.querySelectorAll(".menu-dropdown .menu-item.has-submenu").forEach(mi => {
+    const ctxEl = document.getElementById("wb-ctx-menu");
+    if (ctxEl) {
+      const cr = ctxEl.getBoundingClientRect();
+      if (cr.bottom > window.innerHeight - 8) {
+        ctxEl.style.top = `${Math.max(8, Math.round(window.innerHeight - cr.height - 8))}px`;
+      }
+      if (cr.right > window.innerWidth - 8) {
+        ctxEl.style.left = `${Math.max(8, Math.round(window.innerWidth - cr.width - 8))}px`;
+      }
+    }
+
+    document.querySelectorAll(".menu-dropdown .menu-item.has-submenu, .ctx-menu .menu-item.has-submenu").forEach(mi => {
       mi.onmouseenter = () => {
         const panel = mi.querySelector(":scope > .submenu-panel");
         if (!panel) return;
@@ -4172,11 +4323,12 @@
     }
 
     document.querySelectorAll("[data-ctxidx]").forEach(el => {
-      el.onclick = () => {
-        const item = S.ctxMenu && S.ctxMenu.items[Number(el.dataset.ctxidx)];
+      el.onclick = (e) => {
+        e.stopPropagation();
+        const fn = activeCtxActions[Number(el.dataset.ctxidx)];
         S.ctxMenu = null;
         renderOverlays();
-        if (item && item.action) item.action();
+        if (typeof fn === "function") fn();
       };
     });
 
@@ -4704,10 +4856,41 @@
       };
     });
 
-    eg.querySelectorAll("[data-setbool]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setbool, el.checked); });
-    eg.querySelectorAll("[data-setnum]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setnum, Number(el.value)); });
-    eg.querySelectorAll("[data-setstr]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setstr, el.value); });
-    eg.querySelectorAll("[data-settheme]").forEach(el => { el.onchange = () => rpc("theme.set", { id: el.value }); });
+    const bindSettingsControls = (scopeEl) => {
+      if (!scopeEl) return;
+      scopeEl.querySelectorAll("[data-setbool]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setbool, el.checked); });
+      scopeEl.querySelectorAll("[data-setnum]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setnum, Number(el.value)); });
+      scopeEl.querySelectorAll("[data-setstr]").forEach(el => { el.onchange = () => updateSetting(el.dataset.setstr, el.value); });
+      scopeEl.querySelectorAll("[data-settheme]").forEach(el => { el.onchange = () => rpc("theme.set", { id: el.value }); });
+    };
+    bindSettingsControls(eg);
+    const setSearch = eg.querySelector("#settings-search-input");
+    if (setSearch) {
+      setSearch.oninput = () => {
+        S.settingsFilter = setSearch.value;
+        const rowsMount = eg.querySelector("#vs-settings-rows-mount");
+        if (rowsMount) {
+          rowsMount.innerHTML = renderSettingsRowsListHtml();
+          bindSettingsControls(rowsMount);
+        }
+        eg.querySelectorAll("[data-setcat]").forEach(cEl => {
+          cEl.classList.toggle("active", !S.settingsFilter && cEl.dataset.setcat === S.settingsCategory);
+        });
+      };
+    }
+    eg.querySelectorAll("[data-setcat]").forEach(el => {
+      el.onclick = () => {
+        S.settingsCategory = el.dataset.setcat;
+        S.settingsFilter = "";
+        renderCenterEditorsOnly();
+      };
+    });
+    eg.querySelectorAll("[data-setscope]").forEach(el => {
+      el.onclick = () => {
+        S.settingsScope = el.dataset.setscope;
+        renderCenterEditorsOnly();
+      };
+    });
 
     // Resizable Split Editor Group vertical sashes
     eg.querySelectorAll(".editor-group-sash").forEach(sash => {
@@ -5337,20 +5520,15 @@
       ccChatMenu.onclick = (e) => {
         e.stopPropagation();
         const r = ccChatMenu.getBoundingClientRect();
-        S.ctxMenu = {
-          x: Math.max(8, Math.round(r.right - 220)),
-          y: Math.round(r.bottom + 4),
-          items: [
-            { label: "Open Chat", accel: "⌃⌘I", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); } },
-            { label: "New Chat", accel: "⌘N", action: () => { S.auxMode = "copilot"; S.auxVisible = true; startNewCopilotSession(); renderWorkbench(); } },
-            { label: "Show Chats...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); openCopilotHistoryPicker(); } },
-            { label: "Open in Agents", accel: "⇧⌘A", action: () => execCommand("workbench.action.openAgentsWindow") },
-            { separator: true },
-            { label: "Open Chat in Primary Side Bar", action: () => { S.activeActivity = "copilot-chat"; S.sidebarVisible = true; renderWorkbench(); } },
-            { label: "Configure Tools...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; S.copilot.popover = "tools"; renderWorkbench(); } }
-          ]
-        };
-        renderOverlays();
+        toggleAnchorMenu("cc-chat-menu", Math.max(8, Math.round(r.right - 224)), Math.round(r.bottom + 4), [
+          { label: "Open Chat", accel: "⌃⌘I", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); } },
+          { label: "New Chat", accel: "⌘N", action: () => { S.auxMode = "copilot"; S.auxVisible = true; startNewCopilotSession(); renderWorkbench(); } },
+          { label: "Show Chats...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); openCopilotHistoryPicker(); } },
+          { label: "Open in Agents", accel: "⇧⌘A", action: () => execCommand("workbench.action.openAgentsWindow") },
+          { separator: true },
+          { label: "Open Chat in Primary Side Bar", action: () => { S.activeActivity = "copilot-chat"; S.sidebarVisible = true; renderWorkbench(); } },
+          { label: "Configure Tools...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; S.copilot.popover = "tools"; renderWorkbench(); } }
+        ]);
       };
     }
 
@@ -5412,26 +5590,30 @@
       custLayoutBtn.onclick = (e) => {
         e.stopPropagation();
         const r = custLayoutBtn.getBoundingClientRect();
-        S.ctxMenu = {
-          x: Math.max(8, Math.round(r.right - 235)),
-          y: Math.round(r.bottom + 4),
-          items: [
-            { label: `${S.sidebarVisible ? "✓ " : "   "}Primary Side Bar`, accel: "⌘B", action: () => execCommand("workbench.action.toggleSidebarVisibility") },
-            { label: `${S.auxVisible ? "✓ " : "   "}Secondary Side Bar`, accel: "⌥⌘B", action: () => execCommand("workbench.action.toggleAuxiliaryBar") },
-            { label: `${S.panelVisible ? "✓ " : "   "}Panel`, accel: "⌘J", action: () => execCommand("workbench.action.togglePanel") },
-            { label: `${S.activityBarVisible ? "✓ " : "   "}Activity Bar`, action: () => { S.activityBarVisible = !S.activityBarVisible; renderWorkbench(); } },
-            { label: `${S.statusBarVisible ? "✓ " : "   "}Status Bar`, action: () => { S.statusBarVisible = !S.statusBarVisible; renderWorkbench(); } },
-            { separator: true },
-            { label: "Split Editor Right", accel: "⌘\\", action: () => execCommand("workbench.action.splitEditor") },
-            { label: `${S.zenMode ? "✓ " : "   "}Zen Mode`, accel: "⌘K Z", action: () => execCommand("workbench.action.toggleZenMode") }
-          ]
-        };
-        renderOverlays();
+        toggleAnchorMenu("btn-customize-layout", Math.max(8, Math.round(r.right - 235)), Math.round(r.bottom + 4), [
+          { label: "Primary Side Bar", checked: !!S.sidebarVisible, accel: "⌘B", action: () => execCommand("workbench.action.toggleSidebarVisibility") },
+          { label: "Secondary Side Bar", checked: !!S.auxVisible, accel: "⌥⌘B", action: () => execCommand("workbench.action.toggleAuxiliaryBar") },
+          { label: "Panel", checked: !!S.panelVisible, accel: "⌘J", action: () => execCommand("workbench.action.togglePanel") },
+          { label: "Activity Bar", checked: !!S.activityBarVisible, action: () => { S.activityBarVisible = !S.activityBarVisible; renderWorkbench(); } },
+          { label: "Status Bar", checked: !!S.statusBarVisible, action: () => { S.statusBarVisible = !S.statusBarVisible; renderWorkbench(); } },
+          { separator: true },
+          { label: "Split Editor Right", accel: "⌘\\", action: () => execCommand("workbench.action.splitEditor") },
+          { label: "Zen Mode", checked: !!S.zenMode, accel: "⌘K Z", action: () => execCommand("workbench.action.toggleZenMode") }
+        ]);
       };
     }
 
     const titleBarEl = document.getElementById("wb-titlebar");
     if (titleBarEl) {
+      titleBarEl.onmousedown = (e) => {
+        if (!IS_NATIVE_MAC_WINDOW || e.button !== 0) return;
+        if (e.target.closest(".cc-nav-btn, .cc-search, .cc-agent-hub-btn, .tb-btn, .menubar, .menu-dropdown, .ctx-menu, button, input, a")) return;
+        e.preventDefault();
+        try {
+          if (e.detail === 2) window.webkit.messageHandlers.lcode.postMessage("__lcode_zoom");
+          else if (e.detail === 1) window.webkit.messageHandlers.lcode.postMessage("__lcode_drag");
+        } catch (_) {}
+      };
       titleBarEl.oncontextmenu = (e) => {
         if (e.target.closest(".menu-dropdown")) return;
         e.preventDefault();
@@ -5439,9 +5621,9 @@
           x: e.clientX,
           y: e.clientY,
           items: [
-            { label: `${S.commandCenterVisible !== false ? "✓ " : "   "}Command Center`, action: () => { S.commandCenterVisible = S.commandCenterVisible === false; renderWorkbench(); } },
-            { label: `${S.navControlsVisible !== false ? "✓ " : "   "}Navigation Controls`, action: () => { S.navControlsVisible = S.navControlsVisible === false; renderWorkbench(); } },
-            { label: `${S.layoutControlsVisible !== false ? "✓ " : "   "}Layout Controls`, action: () => { S.layoutControlsVisible = S.layoutControlsVisible === false; renderWorkbench(); } }
+            { label: "Command Center", checked: S.commandCenterVisible !== false, action: () => { S.commandCenterVisible = S.commandCenterVisible === false; renderWorkbench(); } },
+            { label: "Navigation Controls", checked: S.navControlsVisible !== false, action: () => { S.navControlsVisible = S.navControlsVisible === false; renderWorkbench(); } },
+            { label: "Layout Controls", checked: S.layoutControlsVisible !== false, action: () => { S.layoutControlsVisible = S.layoutControlsVisible === false; renderWorkbench(); } }
           ]
         };
         renderOverlays();
@@ -5617,23 +5799,153 @@
       };
     });
 
+    const accountsBtn = document.getElementById("btn-accounts-menu");
+    if (accountsBtn) {
+      accountsBtn.onclick = (e) => {
+        e.stopPropagation();
+        ensureCopilotSessionsLoaded(false);
+        const r = accountsBtn.getBoundingClientRect();
+        const rawAcc = S.copilot && S.copilot.account;
+        const ghUser = typeof rawAcc === "string" ? rawAcc : (rawAcc && (rawAcc.login || rawAcc.user || rawAcc.name) ? (rawAcc.login || rawAcc.user || rawAcc.name) : "");
+        const hasAgy = (S.extensions || []).some(ex => /antigravity/i.test(ex.id));
+        const hasClaude = (S.extensions || []).some(ex => /claude-code/i.test(ex.id));
+        const accountItems = [];
+        if (ghUser) {
+          accountItems.push({
+            label: `${ghUser} (GitHub)`,
+            submenu: [
+              { label: "Open Copilot Chat", accel: "⌃⌘I", action: () => execCommand("github.copilot.toggleChat") },
+              { label: "Manage Trusted Extensions...", action: () => execCommand("workbench.view.extensions") },
+              { separator: true },
+              { label: "Sign Out", action: () => { S.copilot.account = ""; notify("Signed out of GitHub session in Lube Code."); } }
+            ]
+          });
+        } else {
+          accountItems.push({
+            label: "Sign in with GitHub to use GitHub Copilot...",
+            action: () => { S.copilot.loaded = false; ensureCopilotSessionsLoaded(true); execCommand("github.copilot.toggleChat"); }
+          });
+        }
+        if (hasAgy) {
+          accountItems.push({
+            label: "Google Antigravity",
+            submenu: [
+              { label: "Open Antigravity", action: () => execCommand("antigravity.panel.focus") },
+              { label: "Manage Extension", action: () => { const ex = S.extensions.find(x => /antigravity/i.test(x.id)); if (ex) openExtensionDetailTab(ex); } }
+            ]
+          });
+        }
+        if (hasClaude) {
+          accountItems.push({
+            label: "Anthropic (Claude Code)",
+            submenu: [
+              { label: "Open Claude Code", action: () => {
+                const vc = (S.secondaryContainers || []).find(c => /claude/i.test(c.id)) || (S.activityContainers || []).find(c => /claude/i.test(c.id));
+                if (vc) {
+                  if ((S.secondaryContainers || []).some(c => c.id === vc.id)) { S.auxMode = "secvc:" + vc.id; S.auxVisible = true; }
+                  else { S.activeActivity = "extvc:" + vc.id; S.sidebarVisible = true; }
+                  renderWorkbench();
+                }
+              }},
+              { label: "Manage Extension", action: () => { const ex = S.extensions.find(x => /claude-code/i.test(x.id)); if (ex) openExtensionDetailTab(ex); } }
+            ]
+          });
+        }
+        accountItems.push(
+          { separator: true },
+          { label: "Backup and Sync Settings...", action: () => { S.settingsCategory = "application"; execCommand("workbench.action.openSettings"); } },
+          { label: "Turn on Cloud Changes...", action: () => execCommand("workbench.view.scm") },
+          { separator: true },
+          { label: "Manage Trusted Extensions...", action: () => execCommand("workbench.view.extensions") },
+          { label: "Manage Trusted Domains...", action: () => { S.settingsCategory = "security"; execCommand("workbench.action.openSettings"); } }
+        );
+        toggleAnchorMenu("btn-accounts-menu", Math.round(r.right + 4), Math.max(8, Math.round(r.bottom - 210)), accountItems);
+      };
+    }
+
     const gear = document.getElementById("btn-gear-menu");
     if (gear) {
       gear.onclick = (e) => {
         e.stopPropagation();
-        S.ctxMenu = {
-          x: 52, y: window.innerHeight - 205,
-          items: [
-            { label: "Command Palette...", accel: "⇧⌘P", action: () => openCommandPalette(">") },
-            { separator: true },
-            { label: "Settings", accel: "⌘,", action: () => execCommand("workbench.action.openSettings") },
-            { label: "Extensions", accel: "⇧⌘X", action: () => execCommand("workbench.view.extensions") },
-            { label: "Keyboard Shortcuts", accel: "⌘K ⌘S", action: () => execCommand("workbench.action.openGlobalKeybindings") },
-            { separator: true },
-            { label: "Themes", accel: "⌘K ⌘T", action: () => openThemePicker() }
-          ]
+        const r = gear.getBoundingClientRect();
+        const openFileIconThemePicker = () => {
+          const curIcon = S.settings["workbench.iconTheme"] || "vs-seti";
+          const opts = [
+            { id: "vs-seti", label: "Seti (Lube Code)", detail: "vs-seti" },
+            { id: "minimal", label: "Minimal", detail: "vs-minimal" },
+            { id: "none", label: "None", detail: "Disable file icons" }
+          ];
+          const items = opts.map(o => ({ label: o.label, detail: o.detail, kb: o.id === curIcon ? "current" : "", id: o.id }));
+          S.quickInput = {
+            mode: "icon_themes",
+            placeholder: "Select File Icon Theme",
+            query: "",
+            allItems: items,
+            items,
+            selectedIdx: Math.max(0, items.findIndex(x => x.id === curIcon)),
+            onAccept: (it) => { closeQuickInput(); if (it) updateSetting("workbench.iconTheme", it.id); }
+          };
+          renderOverlays();
+          focusQuickInput(0);
         };
-        renderOverlays();
+        const openProductIconThemePicker = () => {
+          const items = [{ label: "Default", detail: "Default Codicons SVG Product Icons", kb: "current" }];
+          S.quickInput = {
+            mode: "product_icons",
+            placeholder: "Select Product Icon Theme",
+            query: "",
+            allItems: items,
+            items,
+            selectedIdx: 0,
+            onAccept: () => closeQuickInput()
+          };
+          renderOverlays();
+          focusQuickInput(0);
+        };
+        const gearItems = [
+          { label: "Command Palette...", accel: "⇧⌘P", action: () => openCommandPalette(">") },
+          { separator: true },
+          {
+            label: "Profiles",
+            submenu: [
+              { label: "Default", checked: true, action: () => notify("Active Profile: Default") },
+              { separator: true },
+              { label: "New Profile...", action: () => { S.settingsCategory = "workbench"; execCommand("workbench.action.openSettings"); } },
+              { label: "Delete Profile...", enabled: false },
+              { separator: true },
+              { label: "Export Profile...", action: () => execCommand("workbench.action.openSettingsJson") },
+              { label: "Import Profile...", action: () => execCommand("workbench.action.openSettingsJson") }
+            ]
+          },
+          { label: "Settings", accel: "⌘,", action: () => execCommand("workbench.action.openSettings") },
+          { label: "Extensions", accel: "⇧⌘X", action: () => execCommand("workbench.view.extensions") },
+          { label: "Keyboard Shortcuts", accel: "⌘K ⌘S", action: () => execCommand("workbench.action.openGlobalKeybindings") },
+          { label: "Snippets", action: () => openCommandPalette(">Snippets") },
+          {
+            label: "Tasks",
+            submenu: [
+              { label: "Run Task...", action: () => execCommand("workbench.action.tasks.build") },
+              { label: "Run Build Task...", accel: "⇧⌘B", action: () => execCommand("workbench.action.tasks.build") },
+              { separator: true },
+              { label: "Configure Tasks...", action: () => execCommand("workbench.action.openSettingsJson") },
+              { label: "Configure Default Build Task...", action: () => execCommand("workbench.action.openSettingsJson") }
+            ]
+          },
+          { separator: true },
+          {
+            label: "Themes",
+            submenu: [
+              { label: "Color Theme", accel: "⌘K ⌘T", action: () => openThemePicker() },
+              { label: "File Icon Theme", action: () => openFileIconThemePicker() },
+              { label: "Product Icon Theme", action: () => openProductIconThemePicker() }
+            ]
+          },
+          { separator: true },
+          { label: "Backup and Sync Settings...", action: () => { S.settingsCategory = "application"; execCommand("workbench.action.openSettings"); } },
+          { separator: true },
+          { label: "Check for Updates...", action: () => notify(`There are currently no updates available (Lube Code v${S.version}).`) }
+        ];
+        toggleAnchorMenu("btn-gear-menu", Math.round(r.right + 4), Math.max(8, Math.round(r.bottom - 375)), gearItems);
       };
     }
 
@@ -5749,9 +6061,50 @@
     }
   }
 
-  window.addEventListener("click", () => {
-    if (S.openMenuIdx >= 0) { S.openMenuIdx = -1; renderWorkbench(); }
+  function dismissTransientMenus(targetEl) {
+    let changed = false;
+    if (S.openMenuIdx >= 0 && (!targetEl || !targetEl.closest(".menu-dropdown, .menu-top, #menubar-lube-logo"))) {
+      S.openMenuIdx = -1;
+      document.querySelectorAll(".menu-top.open").forEach(el => el.classList.remove("open"));
+      changed = true;
+    }
+    if (S.ctxMenu && (!targetEl || !targetEl.closest(".ctx-menu"))) {
+      if (targetEl && S.ctxMenu.anchor) {
+        const anc = document.getElementById(S.ctxMenu.anchor);
+        if (anc && anc.contains(targetEl)) dismissedAnchorOnMouseDown = S.ctxMenu.anchor;
+      }
+      S.ctxMenu = null;
+      changed = true;
+    }
+    if (S.copilot && S.copilot.popover && (!targetEl || !targetEl.closest(".cop-floating-popover, [data-cop-pop]"))) {
+      S.copilot.popover = "";
+      renderWorkbench();
+      return true;
+    }
+    if (changed) renderOverlays();
+    return changed;
+  }
+
+  window.addEventListener("mousedown", (e) => {
+    dismissedAnchorOnMouseDown = "";
+    const t = e.target instanceof Element ? e.target : null;
+    dismissTransientMenus(t);
+  }, true);
+
+  window.addEventListener("blur", () => {
+    dismissedAnchorOnMouseDown = "";
+    dismissTransientMenus(null);
   });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (S.openMenuIdx >= 0 || S.ctxMenu || (S.copilot && S.copilot.popover)) {
+        e.preventDefault();
+        e.stopPropagation();
+        dismissTransientMenus(null);
+      }
+    }
+  }, true);
 
   let chordPending = "";
   window.addEventListener("keydown", (e) => {
@@ -6616,7 +6969,7 @@
       const wvRoot = document.getElementById("lcode-persistent-webviews");
       if (wvRoot) {
         wvRoot.querySelectorAll("iframe").forEach(ifr => {
-          const hasModal = !!(S.modalDialog || S.quickInput || S.ctxMenu || S.openMenuIdx >= 0);
+          const hasModal = !!(S.modalDialog || S.quickInput || S.ctxMenu || S.openMenuIdx >= 0 || (S.copilot && S.copilot.popover));
           ifr.style.pointerEvents = hasModal ? "none" : "auto";
         });
       }

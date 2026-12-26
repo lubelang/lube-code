@@ -147,7 +147,10 @@
 };
 
   function fileIcon(name, isDir) {
+    const itheme = window.LCODE_STATE && window.LCODE_STATE.settings && window.LCODE_STATE.settings["workbench.iconTheme"];
+    if (itheme === "none") return "";
     if (isDir) return "";
+    if (itheme === "minimal") return SETI.default;
     const lower = (name || "").toLowerCase();
     if (lower === "makefile") return SETI.makefile || SETI.sh || SETI.default;
     if (lower === ".gitignore" || lower.startsWith(".git")) return SETI.gitignore || SETI.default;
