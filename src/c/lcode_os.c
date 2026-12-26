@@ -38,6 +38,7 @@
 #if defined(__APPLE__)
 #include <dlfcn.h>
 #include <libproc.h>
+#include <mach-o/dyld.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
@@ -858,7 +859,7 @@ static LubeValue fn_pty_spawn(LubeVM *vm, int argc, const LubeValue *argv) {
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
         setenv("TERM_PROGRAM", "vscode", 1);
-        setenv("TERM_PROGRAM_VERSION", "1.96.0-lcode", 1);
+        setenv("TERM_PROGRAM_VERSION", "0.1.0-lcode", 1);
         if (!getenv("LANG")) setenv("LANG", "en_US.UTF-8", 1);
         for (size_t i = 0; i < env_n; i++) {
             if (env_keys[i] && env_vals[i]) setenv(env_keys[i], env_vals[i], 1);
@@ -2082,9 +2083,9 @@ static void enrich_macos_gui_path(void) {
     if (home && home[0]) {
         snprintf(extra, sizeof(extra),
                  "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:"
-                 "%s/.local/bin:%s/.volta/bin:%s/.bun/bin:%s/.cargo/bin:"
+                 "%s/.local/bin:%s/.lube/bin:%s/.lcode/bin:%s/.volta/bin:%s/.bun/bin:%s/.cargo/bin:"
                  "/Applications/Lube Code.app/Contents/Resources/app/bin:%s",
-                 home, home, home, home, cur);
+                 home, home, home, home, home, home, cur);
     } else {
         snprintf(extra, sizeof(extra),
                  "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:"
@@ -2092,6 +2093,30 @@ static void enrich_macos_gui_path(void) {
                  cur);
     }
     setenv("PATH", extra, 1);
+
+#if defined(__APPLE__)
+    char exe_raw[2048];
+    uint32_t exe_sz = (uint32_t)sizeof(exe_raw);
+    if (_NSGetExecutablePath(exe_raw, &exe_sz) == 0) {
+        char exe_real[PATH_MAX];
+        if (realpath(exe_raw, exe_real)) {
+            char *slash = strrchr(exe_real, '/');
+            if (slash) {
+                *slash = '\0';
+                char cand[PATH_MAX];
+                char check[PATH_MAX];
+                snprintf(cand, sizeof(cand), "%s/../Resources/app", exe_real);
+                char cand_real[PATH_MAX];
+                if (realpath(cand, cand_real)) {
+                    snprintf(check, sizeof(check), "%s/ui/workbench.js", cand_real);
+                    if (access(check, R_OK) == 0) setenv("LCODE_BUNDLE_APP", cand_real, 0);
+                }
+                snprintf(check, sizeof(check), "%s/ui/workbench.js", exe_real);
+                if (access(check, R_OK) == 0) setenv("LCODE_BUNDLE_APP", exe_real, 0);
+            }
+        }
+    }
+#endif
 }
 
 LUBE_PLUGIN(lcode_os) {

@@ -305,7 +305,7 @@ fn render_workbench_lab(tab, ed_key, cli_key, layer_key, theme_key, h) {
     right_pane = code_window("architectural_delta.lube", ed.code, "lube")
   } else if tab == "cli" {
     mut cmd_line = "$ lcode --status"
-    mut cmd_out = "Version:          Lube Code 1.96.0 (lube-c99-native-1960)\nOS Version:       macos arm64 (Apple Silicon)\nBinary Footprint: 767.1 KB standalone (3.32 MB total runtime)\nNative Window:    151.90 ms open / 332.44 ms VM ready-to-edit\nExtensions:       57 loaded (VS Marketplace + Open VSX)\nMemory (RSS):     257.55 MB total across 5 processes\nHot Reloads:      43 applied (0 window restarts)"
+    mut cmd_out = "Version:          Lube Code 0.1.0 (lube-c99-native-0100)\nOS Version:       macos arm64 (Apple Silicon)\nBinary Footprint: 832.1 KB standalone (3.38 MB total runtime)\nNative Window:    35.4 ms open / 96.2 ms render-first ready-to-edit\nExtensions:       57 loaded (VS Marketplace + Open VSX)\nMemory (RSS):     128.4 MB pure editing (0 MB Node until plugin view used)\nHot Reloads:      46 applied (0 window restarts)"
     mut cli_src = "// src/cli.lube — 13.5 ms native CLI dispatcher
 if CLI_OPTS.mode == \"status\" \{
   print_cli_status()

@@ -6,9 +6,9 @@
   const pending = new Map();
 
   const S = {
-    version: "1.96.0",
+    version: "0.1.0",
     workspace: "",
-    workspaceName: "lube-code",
+    workspaceName: (() => { try { return localStorage.getItem("lcode_cached_wsname") || "workspace"; } catch (_) { return "workspace"; } })(),
     settings: {},
     keybindings: [],
     recent: [],
@@ -17,7 +17,8 @@
     menus: [],
     commands: [],
     tree: [],
-    expandedDirs: new Set(["src", "ui"]),
+    treeLoading: false,
+    expandedDirs: new Set(),
     dirChildren: {},
     selectedTreePath: "",
     compareSelectedPath: "",
@@ -539,14 +540,62 @@
   }
 
   async function refreshExplorerAndGit() {
-    const [tree, git] = await Promise.all([
-      rpc("fs.tree", { path: "", depth: 3 }),
-      rpc("git.status")
+    const expDirs = [...S.expandedDirs];
+    const [tree, git, ...subTrees] = await Promise.all([
+      rpc("fs.tree", { path: "", depth: 1 }),
+      rpc("git.status"),
+      ...expDirs.map(d => rpc("fs.tree", { path: d, depth: 1 }).catch(() => []))
     ]);
     S.tree = tree || [];
+    expDirs.forEach((d, i) => { S.dirChildren[d] = subTrees[i] || []; });
     S.git = git || S.git;
     renderSidebar();
     renderStatusBar();
+  }
+
+  function updateActivityGitBadgeInPlace() {
+    const cnt = (S.git.staged ? S.git.staged.length : 0) + (S.git.unstaged ? S.git.unstaged.length : 0) + (S.git.untracked ? S.git.untracked.length : 0);
+    const scmBtn = document.querySelector('#wb-activitybar .ab-item[data-act="scm"]');
+    if (!scmBtn) return;
+    let badge = scmBtn.querySelector(".ab-badge");
+    if (cnt > 0) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "ab-badge";
+        scmBtn.appendChild(badge);
+      }
+      badge.textContent = String(cnt);
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  async function hydrateWorkspaceAfterPaint(targetWs) {
+    if (!targetWs) return;
+    try {
+      const tree = await rpc("fs.tree", { path: "", depth: 1 });
+      if (S.workspace !== targetWs) return;
+      S.tree = tree || [];
+      S.treeLoading = false;
+      if (S.expandedDirs.size > 0) {
+        const expDirs = [...S.expandedDirs];
+        const subTrees = await Promise.all(expDirs.map(d => rpc("fs.tree", { path: d, depth: 1 }).catch(() => [])));
+        if (S.workspace !== targetWs) return;
+        expDirs.forEach((d, i) => { S.dirChildren[d] = subTrees[i] || []; });
+      }
+      if (S.sidebarVisible && S.activeActivity === "explorer") renderSidebar();
+    } catch (_) {
+      S.treeLoading = false;
+    }
+
+    try {
+      const git = await rpc("git.status");
+      if (S.workspace !== targetWs) return;
+      S.git = git || S.git;
+      updateActivityGitBadgeInPlace();
+      renderStatusBar();
+      if (S.sidebarVisible && (S.activeActivity === "explorer" || S.activeActivity === "scm")) renderSidebar();
+    } catch (_) {}
   }
 
   /* ---------------- Command Dispatcher ---------------- */
@@ -3641,7 +3690,7 @@
             S.expandedDirs.delete(p);
           } else {
             S.expandedDirs.add(p);
-            S.dirChildren[p] = await rpc("fs.tree", { path: p, depth: 2 });
+            S.dirChildren[p] = await rpc("fs.tree", { path: p, depth: 1 });
           }
           renderSidebar();
         } else {
@@ -5055,6 +5104,7 @@
     S.version = init.version || S.version;
     S.workspace = init.workspace || "";
     S.workspaceName = init.workspaceName || (S.workspace ? S.workspace.split("/").pop() : "workspace") || "workspace";
+    try { localStorage.setItem("lcode_cached_wsname", S.workspaceName); } catch (_) {}
     applySettings(init.settings);
     S.keybindings = init.keybindings || [];
     S.recent = (init.recent || []).filter(r => r && r !== "/");
@@ -5062,6 +5112,7 @@
     S.menus = init.menus || [];
     S.commands = init.commands || [];
     S.tree = init.tree || [];
+    S.treeLoading = !!init.treeDeferred && (!init.tree || init.tree.length === 0);
     S.git = init.git || S.git;
     S.extensions = init.extensions || [];
     S.activityContainers = init.activityContainers || [];
@@ -5093,6 +5144,7 @@
 
     if (init.hotCount != null && init.hotCount > S.hotCount) S.hotCount = init.hotCount;
     applyTheme(init.theme);
+    try { if (init.theme) localStorage.setItem("lcode_cached_theme", JSON.stringify(init.theme)); } catch (_) {}
     document.title = `${S.workspaceName} — Lube Code`;
     await restoreSession();
 
@@ -5100,8 +5152,17 @@
       if (req.kind === "file") await openFile(req.path);
       else if (req.kind === "diff") await openCompareFiles(req.left, req.right);
     }
-    if (S.panelVisible && S.activePanelTab === "terminal") await ensureTerminal();
+    if (S.panelVisible && S.activePanelTab === "terminal") ensureTerminal();
+
+    // RENDER FIRST: commit the entire Workbench + Editor paint BEFORE scanning Explorer files or Git status!
     renderWorkbench();
+
+    if (init.treeDeferred || init.gitDeferred) {
+      const targetWs = S.workspace;
+      requestAnimationFrame(() => {
+        setTimeout(() => { hydrateWorkspaceAfterPaint(targetWs); }, 0);
+      });
+    }
   }
 
   function connect() {
@@ -5892,8 +5953,10 @@
   const savedFile = sessionStorage.getItem("lcode_hot_file");
   if (savedFile) S.lastHotFile = savedFile;
 
-  const cssEl = document.getElementById("lcode-css");
-  if (cssEl) cssEl.href = "/workbench.css?v=" + Date.now();
+  try {
+    const cachedTheme = localStorage.getItem("lcode_cached_theme");
+    if (cachedTheme) applyTheme(JSON.parse(cachedTheme));
+  } catch (_) {}
 
   installUniversalDragAndDrop();
   renderWorkbench();

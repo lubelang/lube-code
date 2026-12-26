@@ -6,9 +6,26 @@ import fs
 import sys
 import lcode_os
 
+fn resolve_lube_bin(): str {
+  imut home = sys.env("HOME", "")
+  imut candidates = [
+    "/Volumes/1tb_External/dev/lube/lube",
+    "{home}/.lube/bin/lube",
+    "/opt/homebrew/bin/lube",
+    "/usr/local/bin/lube"
+  ]
+  for c in candidates {
+    if c != "" and not c.starts_with("/.") and fs.exists(c) and not fs.is_dir(c) {
+      return c
+    }
+  }
+  return ""
+}
+
 fn check_lube_diagnostics(file_path: str, workspace: str = ""): List {
   if not file_path.ends_with(".lube") { return [] }
-  imut lube_bin = "/Volumes/1tb_External/dev/lube/lube"
+  imut lube_bin = resolve_lube_bin()
+  if lube_bin == "" { return [] }
   mut run_cwd = workspace
   if run_cwd == "" or not fs.exists(run_cwd) { run_cwd = sys.cwd() }
   imut res = sys.run([lube_bin, "--check", file_path], {cwd: run_cwd})

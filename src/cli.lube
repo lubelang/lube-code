@@ -4,8 +4,8 @@ import net
 import sys
 import lcode_os
 
-imut LCODE_VERSION = "1.96.0"
-imut LCODE_COMMIT = "lube-c99-native-1960"
+imut LCODE_VERSION = "0.1.0"
+imut LCODE_COMMIT = "lube-c99-native-0100"
 
 fn parse_goto_spec(spec: str): Object {
   // Parses file:line[:col]

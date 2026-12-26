@@ -9,8 +9,9 @@
 *.a
 *.dSYM/
 
-# Local development timelapse capture directory
+# Local development timelapse & release staging directories
 /timelapse/
+/dist/
 
 # macOS & editor temporary files
 .DS_Store

@@ -10,7 +10,7 @@ fn resolve_workspace_path(root: str, rel_or_abs: str): str {
   return "{root}/{rel_or_abs}"
 }
 
-fn list_directory_tree(root: str, rel: str = "", depth: Number = 2): List {
+fn list_directory_tree(root: str, rel: str = "", depth: Number = 1): List {
   imut target = resolve_workspace_path(root, rel)
   if not fs.exists(target) or not fs.is_dir(target) { return [] }
   imut names = fs.list_dir(target)
@@ -39,8 +39,7 @@ fn list_directory_tree(root: str, rel: str = "", depth: Number = 2): List {
         name: name,
         path: child_rel,
         fullPath: full,
-        isDir: false,
-        size: fs.file_size(full)
+        isDir: false
       })
     }
   }

@@ -115,17 +115,21 @@ fn refresh_extensions_state(&app) {
   // so cold startup & pure code editing consume 0 MB Node.js RSS.
 }
 
-fn build_init_payload(&app): Object {
+fn build_init_payload(&app, defer_io: Bool = true): Object {
   if get(app, "exts_loaded", true) and (len(get(app, "extensions", [])) == 0 or not has(app, "ext_activity")) {
     refresh_extensions_state(&app)
   }
   imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
   imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
 
-  // Pre-hydrate initial CLI file opens so the first WebSocket frame mounts the code editor ready to edit immediately
+  // Render-First Architecture: DO NOT scan workspace directories or spawn `git status` before first render!
+  // Only pre-read an explicit CLI file target (e.g. `lcode file.lube`) so the editor mounts ready to edit on frame 1;
+  // Explorer tree (depth 1) and Git SCM hydrate asynchronously right AFTER the first painted frame.
   mut initial_buffers = {}
-  mut git_info = {isRepo: false, branch: "main", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: []}
-  if get(app, "exts_loaded", true) or len(app.pending_opens) == 0 {
+  mut init_tree = []
+  mut git_info = {isRepo: false, branch: "", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: []}
+  if not defer_io {
+    init_tree = list_directory_tree(app.workspace, "", 1)
     git_info = git_status(app.workspace)
   }
   for req in app.pending_opens {
@@ -156,8 +160,10 @@ fn build_init_payload(&app): Object {
     menus: build_native_menus(),
     commands: get_all_commands() + get(app, "ext_commands", []),
     snippets: get(app, "ext_snippets", []),
-    tree: list_directory_tree(app.workspace, "", 2),
+    tree: init_tree,
+    treeDeferred: defer_io,
     git: git_info,
+    gitDeferred: defer_io,
     extensions: get(app, "extensions", []),
     activityContainers: get(app, "ext_activity", []),
     secondaryContainers: get(app, "ext_secondary", []),
@@ -361,7 +367,7 @@ fn handle_ws_rpc(&app, client, msg: Object) {
   }
   if method == "fs.tree" {
     imut rel = get(params, "path", "")
-    imut depth = get(params, "depth", 2)
+    imut depth = get(params, "depth", 1)
     ws_send_client(client, {id: req_id, result: list_directory_tree(app.workspace, rel, depth)})
     return
   }
@@ -405,7 +411,7 @@ fn handle_ws_rpc(&app, client, msg: Object) {
     imut p = resolve_workspace_path(app.workspace, get(params, "path", ""))
     imut is_d = get(params, "isDir", false)
     if is_d { fs.make_dir(p) } else { write_file(p, get(params, "content", "")) }
-    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 2)}})
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 1)}})
     return
   }
   if method == "fs.delete" {
@@ -413,14 +419,14 @@ fn handle_ws_rpc(&app, client, msg: Object) {
     if fs.exists(p) {
       if fs.is_dir(p) { sys.run(["rm", "-rf", p]) } else { fs.remove_file(p) }
     }
-    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 2)}})
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 1)}})
     return
   }
   if method == "fs.rename" {
     imut from_p = resolve_workspace_path(app.workspace, get(params, "from", ""))
     imut to_p = resolve_workspace_path(app.workspace, get(params, "to", ""))
     fs.rename_file(from_p, to_p)
-    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 2)}})
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 1)}})
     return
   }
   if method == "git.status" {

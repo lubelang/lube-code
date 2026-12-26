@@ -20,15 +20,24 @@ import "server"
 fn detect_app_dir(): str {
   imut env_dir = sys.env("LCODE_HOME_APP", "")
   if env_dir != "" and fs.exists("{env_dir}/ui/workbench.js") { return env_dir }
+  imut bundle_dir = sys.env("LCODE_BUNDLE_APP", "")
+  if bundle_dir != "" and fs.exists("{bundle_dir}/ui/workbench.js") { return bundle_dir }
   imut cwd = sys.cwd()
   if fs.exists("{cwd}/ui/workbench.js") and fs.exists("{cwd}/ext_host/host.js") { return cwd }
-  if fs.exists("/Volumes/1tb_External/dev/lube-code/ui/workbench.js") {
-    return "/Volumes/1tb_External/dev/lube-code"
-  }
   if fs.exists("/Applications/Lube Code.app/Contents/Resources/app/ui/workbench.js") {
     return "/Applications/Lube Code.app/Contents/Resources/app"
   }
-  return "/Volumes/1tb_External/dev/lube-code"
+  imut home = sys.env("HOME", "")
+  if home != "" and fs.exists("{home}/Applications/Lube Code.app/Contents/Resources/app/ui/workbench.js") {
+    return "{home}/Applications/Lube Code.app/Contents/Resources/app"
+  }
+  if home != "" and fs.exists("{home}/.lcode/app/ui/workbench.js") {
+    return "{home}/.lcode/app"
+  }
+  if fs.exists("/Volumes/1tb_External/dev/lube-code/ui/workbench.js") {
+    return "/Volumes/1tb_External/dev/lube-code"
+  }
+  return cwd
 }
 
 fn detect_next_snap_seq(app_dir: str): Number {
@@ -250,6 +259,11 @@ imut bound_port = server_sock.port()
 write_server_lock(bound_port, initial_ws)
 if initial_ws != "/" { add_recent_workspace(initial_ws) }
 
+mut init_ui_mtimes = {}
+if CLI_OPTS.dev {
+  init_ui_mtimes = scan_ui_mtimes("{APP_DIR}/ui")
+}
+
 mut APP = {
   running: true,
   boot_t0: BOOT_T0,
@@ -278,7 +292,7 @@ mut APP = {
   hot_count: 0,
   snap_seq: detect_next_snap_seq(APP_DIR),
   last_hot_check: now(),
-  ui_mtimes: scan_ui_mtimes("{APP_DIR}/ui")
+  ui_mtimes: init_ui_mtimes
 }
 
 print("Lube Code (lcode) v{LCODE_VERSION} listening on http://127.0.0.1:{bound_port}")
@@ -319,11 +333,13 @@ while APP.running {
     print("lcode step error:", loop_err)
   }
 
-  // Always run hot-reload and native AppKit event pump even if a step threw an exception, so the window can never hang!
-  try {
-    poll_hot_reload(&APP)
-  } catch hr_err {
-    print("lcode hot_reload error:", hr_err)
+  // Only poll UI/VM hot-reload when running in `--dev` / `--hot` mode (zero background disk polling in production)
+  if APP.dev {
+    try {
+      poll_hot_reload(&APP)
+    } catch hr_err {
+      print("lcode hot_reload error:", hr_err)
+    }
   }
 
   try {

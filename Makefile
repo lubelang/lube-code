@@ -53,19 +53,18 @@ ifeq ($(UNAME),Darwin)
 	@printf '%s\n' \
 		'#!/bin/sh' \
 		'set -e' \
-		'APP_RES="/Applications/Lube Code.app/Contents/Resources/app"' \
-		'APP_BIN="/Applications/Lube Code.app/Contents/MacOS/LubeCode"' \
+		'SELF="$$0"' \
+		'if [ -L "$$SELF" ]; then SELF="$$(readlink "$$SELF")"; fi' \
+		'BIN_DIR="$$(CDPATH= cd -- "$$(dirname -- "$$SELF")" && pwd)"' \
+		'APP_RES="$$(CDPATH= cd -- "$$BIN_DIR/.." && pwd)"' \
+		'APP_BIN="$$(CDPATH= cd -- "$$APP_RES/../../MacOS" && pwd)/LubeCode"' \
 		'if [ -z "$$LCODE_HOME_APP" ]; then' \
-		'  if [ -f "/Volumes/1tb_External/dev/lube-code/ui/workbench.js" ]; then' \
-		'    export LCODE_HOME_APP="/Volumes/1tb_External/dev/lube-code"' \
-		'  else' \
-		'    export LCODE_HOME_APP="$$APP_RES"' \
-		'  fi' \
+		'  export LCODE_HOME_APP="$$APP_RES"' \
 		'fi' \
 		'SYNC=0' \
 		'for arg in "$$@"; do' \
 		'  case "$$arg" in' \
-		'    -v|--version|-h|--help|--status|--list-extensions|--show-versions|--install-extension|--uninstall-extension|-w|--wait|-|--dev|--hot|--web)' \
+		'    -v|--version|-h|--help|-s|--status|--list-extensions|--show-versions|--install-extension|--uninstall-extension|-w|--wait|-|--dev|--hot|--web)' \
 		'      SYNC=1 ;;' \
 		'  esac' \
 		'done' \
@@ -89,8 +88,8 @@ ifeq ($(UNAME),Darwin)
 		'  <key>CFBundleIdentifier</key><string>dev.lube.code</string>' \
 		'  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key><string>1.96.0</string>' \
-		'  <key>CFBundleVersion</key><string>1.96.0</string>' \
+		'  <key>CFBundleShortVersionString</key><string>0.1.0</string>' \
+		'  <key>CFBundleVersion</key><string>0.1.0</string>' \
 		'  <key>LSMinimumSystemVersion</key><string>12.0</string>' \
 		'  <key>NSHighResolutionCapable</key><true/>' \
 		'  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>' \
