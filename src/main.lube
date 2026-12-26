@@ -78,6 +78,31 @@ fn handle_native_events(&app, evs: List) {
     } else if ev.kind == "menu" {
       if ev.data == "workbench.action.quit" {
         app.running = false
+      } else if ev.data == "workbench.action.newWindow" {
+        open_secondary_editor_window(&app)
+      } else if ev.data == "workbench.action.openAgentsWindow" {
+        open_or_focus_agents_window(&app)
+      } else if ev.data == "workbench.action.closeWindow" {
+        lcode_os.window_action(0, "close")
+        if lcode_os.window_count() == 0 and not app.web_only {
+          app.running = false
+        }
+      } else if ev.data == "workbench.action.minimizeWindow" {
+        lcode_os.window_action(0, "minimize")
+      } else if ev.data == "workbench.action.zoomWindow" {
+        lcode_os.window_action(0, "zoom")
+      } else if ev.data == "workbench.action.toggleFullScreen" {
+        lcode_os.window_action(0, "fullscreen")
+      } else if ev.data == "workbench.action.tileWindowLeft" {
+        lcode_os.window_action(0, "tileLeft")
+      } else if ev.data == "workbench.action.tileWindowRight" {
+        lcode_os.window_action(0, "tileRight")
+      } else if ev.data == "workbench.action.maximizeWindow" {
+        lcode_os.window_action(0, "maximize")
+      } else if ev.data == "workbench.action.centerWindow" {
+        lcode_os.window_action(0, "center")
+      } else if ev.data == "workbench.action.bringAllToFront" {
+        lcode_os.window_action(0, "front")
       } else if ev.data == "workbench.action.files.openFolder" {
         imut picked = lcode_os.dialog_open({title: "Open Folder", files: false, folders: true, multiple: false, defaultPath: app.workspace})
         if len(picked) > 0 {

@@ -64,6 +64,10 @@
     layoutControlsVisible: true,
     zenMode: false,
     openMenuIdx: -1,
+    openWindows: [],
+    agentsWindowMode: (() => { try { return new URLSearchParams(location.search).get("agents") === "1"; } catch (_) { return false; } })(),
+    activeAgentProvider: "copilot",
+    agentSessionFilter: "",
 
     navHistory: [],
     navIdx: -1,
@@ -73,6 +77,8 @@
     ],
     activeGroupIdx: 0,
     buffers: {},
+    savedBufferMeta: {},
+    restoringSession: true,
 
     searchQuery: "",
     replaceQuery: "",
@@ -295,6 +301,7 @@
       if (outBody) outBody.innerHTML = renderOutlineItemsHtml();
     }
     syncLiveWebviewBounds();
+    if (!S.restoringSession) schedulePersistSession(60);
   }
 
   function findMatchingCustomEditor(filePath) {
@@ -596,6 +603,33 @@
       renderStatusBar();
       if (S.sidebarVisible && (S.activeActivity === "explorer" || S.activeActivity === "scm")) renderSidebar();
     } catch (_) {}
+
+    // Hydrate any remaining inactive restored tabs quietly in the background & prune files deleted on disk while closed
+    try {
+      let pruned = false;
+      for (let gIdx = 0; gIdx < S.groups.length; gIdx++) {
+        const grp = S.groups[gIdx];
+        if (!grp) continue;
+        for (const t of [...grp.tabs]) {
+          if ((t.kind === "code" || t.kind === "markdown") && t.path && !t.path.startsWith("Untitled-") && !S.buffers[t.path]) {
+            const ok = await ensureTabBufferLoaded(t.path);
+            if (S.workspace !== targetWs) return;
+            if (!ok && !t.dirty) {
+              const idx = grp.tabs.findIndex(x => x.id === t.id);
+              if (idx >= 0) {
+                grp.tabs.splice(idx, 1);
+                if (grp.activeTabId === t.id) {
+                  const nxt = grp.tabs[Math.min(idx, grp.tabs.length - 1)];
+                  grp.activeTabId = nxt ? nxt.id : "";
+                }
+                pruned = true;
+              }
+            }
+          }
+        }
+      }
+      if (pruned && S.workspace === targetWs) renderCenterEditorsOnly();
+    } catch (_) {}
   }
 
   /* ---------------- Command Dispatcher ---------------- */
@@ -694,6 +728,42 @@
         S.activeGroupIdx = 0;
         renderCenterEditorsOnly();
         break;
+      case "workbench.action.nextEditor":
+      case "workbench.action.previousEditor": {
+        const g = activeGroup();
+        if (g && g.tabs && g.tabs.length > 1) {
+          const curIdx = Math.max(0, g.tabs.findIndex(t => t.id === g.activeTabId));
+          const delta = cmd === "workbench.action.nextEditor" ? 1 : -1;
+          const nextTab = g.tabs[(curIdx + delta + g.tabs.length) % g.tabs.length];
+          if (nextTab) {
+            g.activeTabId = nextTab.id;
+            if (nextTab.path) S.selectedTreePath = nextTab.path;
+            persistSession();
+            renderCenterEditorsOnly();
+            renderStatusBar();
+          }
+        }
+        break;
+      }
+      case "workbench.action.minimizeWindow": await rpc("window.action", { action: "minimize" }); break;
+      case "workbench.action.zoomWindow": await rpc("window.action", { action: "zoom" }); break;
+      case "workbench.action.toggleFullScreen": await rpc("window.action", { action: "fullscreen" }); break;
+      case "workbench.action.tileWindowLeft": await rpc("window.action", { action: "tileLeft" }); break;
+      case "workbench.action.tileWindowRight": await rpc("window.action", { action: "tileRight" }); break;
+      case "workbench.action.maximizeWindow": await rpc("window.action", { action: "maximize" }); break;
+      case "workbench.action.centerWindow": await rpc("window.action", { action: "center" }); break;
+      case "workbench.action.bringAllToFront": await rpc("window.action", { action: "front" }); break;
+      case "workbench.action.newWindow": {
+        const r = await rpc("window.newWindow");
+        if (r && r.webOnly) window.open(location.origin + "/", "_blank");
+        break;
+      }
+      case "workbench.action.closeWindow": {
+        const r = await rpc("window.action", { action: "close" });
+        if (!r || !r.ok) window.close();
+        break;
+      }
+      case "workbench.action.switchWindow": openSwitchWindowPicker(); break;
       case "workbench.action.splitEditor": {
         if (S.groups.length < 2) {
           const cur = activeTab();
@@ -776,6 +846,43 @@
       }
       case "workbench.action.toggleActivityBarVisibility": S.activityBarVisible = !S.activityBarVisible; renderWorkbench(); break;
       case "workbench.action.toggleStatusbarVisibility": S.statusBarVisible = !S.statusBarVisible; renderWorkbench(); break;
+      case "workbench.action.openAgentsWindow": {
+        if (S.agentsWindowMode && !(new URLSearchParams(location.search).get("agents") === "1")) {
+          S.agentsWindowMode = false;
+          renderWorkbench();
+          break;
+        }
+        try {
+          const res = await rpc("window.openAgents");
+          if (res && res.webOnly) {
+            S.agentsWindowMode = !S.agentsWindowMode;
+            renderWorkbench();
+          }
+        } catch (_) {
+          S.agentsWindowMode = !S.agentsWindowMode;
+          renderWorkbench();
+        }
+        break;
+      }
+      case "workbench.action.focusEditorWindow": {
+        const isDedicatedWin = new URLSearchParams(location.search).get("agents") === "1";
+        if (isDedicatedWin) {
+          try {
+            const res = await rpc("window.focusEditor");
+            if (res && res.webOnly) {
+              S.agentsWindowMode = false;
+              renderWorkbench();
+            }
+          } catch (_) {
+            S.agentsWindowMode = false;
+            renderWorkbench();
+          }
+        } else {
+          S.agentsWindowMode = false;
+          renderWorkbench();
+        }
+        break;
+      }
       case "workbench.action.toggleZenMode":
         S.zenMode = !S.zenMode;
         S.sidebarVisible = !S.zenMode;
@@ -1047,6 +1154,41 @@
     focusQuickInput(1);
   }
 
+  async function openSwitchWindowPicker() {
+    let wins = [];
+    try { wins = (await rpc("window.list")) || []; } catch (_) {}
+    S.openWindows = wins;
+    const winItems = wins.map(w => ({
+      label: w.title || "Lube Code",
+      detail: w.active ? "Active Window" : `Window #${w.id}`,
+      kb: w.active ? "current" : "",
+      winId: w.id
+    }));
+    const recentItems = (S.recent || [])
+      .filter(r => r && r !== "/" && r !== S.workspace)
+      .map(r => ({ label: r.split("/").pop() || r, detail: r, kb: "recent folder", path: r }));
+    const items = [...winItems, ...recentItems];
+    S.quickInput = {
+      mode: "switch_win",
+      placeholder: "Select a window or recent workspace to switch to...",
+      query: "",
+      allItems: items,
+      items,
+      selectedIdx: 0,
+      onAccept: async (it) => {
+        closeQuickInput();
+        if (!it) return;
+        if (it.winId) {
+          await rpc("window.action", { winId: it.winId, action: "focus" });
+        } else if (it.path) {
+          await rpc("workspace.switch", { path: it.path });
+        }
+      }
+    };
+    renderOverlays();
+    focusQuickInput(0);
+  }
+
   function openRecentPicker() {
     const items = (S.recent || [])
       .filter(r => r && r !== "/")
@@ -1115,7 +1257,7 @@
           <div class="submenu-panel">${renderMenuItemsHtml(it.submenu)}</div>
         </div>`;
       }
-      return `<div class="menu-item" data-cmd="${esc(it.command || "")}">
+      return `<div class="menu-item" ${it.winId ? `data-focuswin="${it.winId}"` : `data-cmd="${esc(it.command || "")}"`}>
         <span>${esc(it.label)}</span>
         <span class="accel">${esc(it.accel || "")}</span>
       </div>`;
@@ -1156,7 +1298,10 @@
                 <span class="cc-chat-drop" id="cc-chat-menu" title="Open Chat Menu...">${chevTiny}</span>
               </div>
             </div>
-            <span class="cc-agent-hub-btn" id="cc-agent-hub" title="Agents &amp; Workbench Controls">${I.agentCube}</span>
+            <span class="cc-agent-hub-btn ${S.agentsWindowMode ? "active" : ""}" id="cc-agent-hub" title="${S.agentsWindowMode ? "Open in Editor" : "Open in Agents (⇧⌘A)"}">
+              <span class="cc-agent-hub-icon">${I.agentsOpener || I.agentCube}</span>
+              <span class="cc-agent-hub-label">${S.agentsWindowMode ? "Open in Editor" : "Open in Agents"}</span>
+            </span>
           ` : ""}
         </div>
         <div class="titlebar-actions">
@@ -1318,6 +1463,18 @@
   }
 
   function rerenderVisibleCopilotContainers() {
+    if (S.agentsWindowMode && S.activeAgentProvider === "copilot") {
+      const stage = document.getElementById("agents-stage-mount");
+      if (stage) {
+        stage.innerHTML = renderActiveAgentStageHtml();
+        bindChatInputs(stage, renderWorkbench);
+      }
+      const sessScroll = document.getElementById("agents-sessions-scroll");
+      if (sessScroll) {
+        sessScroll.innerHTML = renderAgentsSessionRowsHtml();
+        bindAgentsSessionRowClicks(sessScroll);
+      }
+    }
     if (S.sidebarVisible && S.activeActivity === "copilot-chat") renderSidebar();
     if (S.auxVisible && S.auxMode === "copilot") {
       const aux = document.getElementById("wb-auxbar");
@@ -3182,11 +3339,303 @@
     return `<div style="display:flex;flex-direction:column;height:100%">${compositeHeader}${renderCopilotNativeUI(true)}</div>`;
   }
 
+  const GENUINE_AGENT_RE = /\b(copilot|antigravity|claude|kimi|ollama|cline|roo[-_]?cline|roo[-_]?code|continue|cody|codeium|windsurf|supermaven|tabnine|aider|codex|cursor|augment|amazon[-_]?q)\b/i;
+  const NON_AGENT_PKG_RE = /\b(package|maven|gradle|java|golang|\bgo\b|csharp|dotnet|swift|cargo|rust|npm|cmake|makefile|project|outline|timeline|test|debug|run[-_ ]?config)\b/i;
+
+  function isGenuineCodingAgentContainer(vc) {
+    if (!vc) return false;
+    const hay = `${vc.id || ""} ${vc.title || ""} ${vc.extId || ""} ${vc.extDisplayName || ""}`;
+    if (NON_AGENT_PKG_RE.test(hay) && !GENUINE_AGENT_RE.test(hay)) return false;
+    return GENUINE_AGENT_RE.test(hay);
+  }
+
+  function getCodingAgentProviders() {
+    const providers = [
+      { id: "copilot", label: "GitHub Copilot", badge: S.aiUi.copMode || "Agent", icon: I.chatSparkle },
+      { id: "antigravity", label: "Google Antigravity", badge: "Swarm", icon: I.antigravityColor.replace('width="36" height="36"', 'width="16" height="16"') }
+    ];
+    const seenKinds = new Set(["copilot", "antigravity"]);
+    const allConts = [...(S.activityContainers || []), ...(S.secondaryContainers || [])];
+    for (const vc of allConts) {
+      if (!isGenuineCodingAgentContainer(vc)) continue;
+      const sig = `${vc.id} ${vc.extId} ${vc.title}`.toLowerCase();
+      if (sig.includes("copilot") || sig.includes("antigravity")) continue;
+      const key = "vc:" + vc.id;
+      if (seenKinds.has(key)) continue;
+      seenKinds.add(key);
+      if (sig.includes("claude")) seenKinds.add("claude");
+      if (sig.includes("kimi")) seenKinds.add("kimi");
+      if (sig.includes("ollama")) seenKinds.add("ollama");
+      providers.push({
+        id: key,
+        label: vc.title || vc.extDisplayName || vc.id,
+        badge: "Extension",
+        icon: I.activityIconSvg(vc, 16),
+        vc
+      });
+    }
+    if (!seenKinds.has("claude")) {
+      providers.push({
+        id: "builtin:claude",
+        label: "Claude Code",
+        badge: S.aiUi.claudeModel || "Opus 4.6",
+        icon: `<svg width="16" height="16" viewBox="0 0 47 38" fill="#D97757" style="flex-shrink:0"><rect x="5" y="2" width="37" height="27" rx="5"/></svg>`
+      });
+    }
+    if (!seenKinds.has("kimi")) {
+      providers.push({
+        id: "builtin:kimi",
+        label: "Kimi Code",
+        badge: "256K",
+        icon: `<span style="display:inline-flex;width:16px;height:16px;align-items:center;justify-content:center;font-weight:700;font-size:11px;border-radius:4px;background:rgba(255,255,255,0.12)">K</span>`
+      });
+    }
+    if (!seenKinds.has("ollama")) {
+      providers.push({
+        id: "builtin:ollama",
+        label: "Ollama Agent",
+        badge: "Local",
+        icon: I.terminal
+      });
+    }
+    return providers;
+  }
+
+  function renderAgentsSessionRowsHtml() {
+    ensureCopilotSessionsLoaded();
+    const q = (S.agentSessionFilter || "").trim().toLowerCase();
+    const sessions = (S.copilot.sessions || []).filter(s =>
+      !q || (s.summary || "").toLowerCase().includes(q) || (s.cwd || "").toLowerCase().includes(q)
+    );
+    if (!sessions.length) {
+      return `<div style="padding:10px 8px;font-size:11.5px;opacity:0.56">${q ? "No matching agent sessions" : "Start a prompt on the right to create a workspace agent session."}</div>`;
+    }
+    return sessions.slice(0, 24).map(s => `
+      <div class="agent-session-row ${S.activeAgentProvider === "copilot" && S.copilot.activeSessionId === s.id ? "active" : ""}" data-agwin-session="${esc(s.id)}" title="${esc(s.summary)}${s.cwd ? "\n" + esc(s.cwd) : ""}">
+        <span style="opacity:0.82;display:inline-flex">${I.chatSparkle.replace('width="16" height="16"', 'width="14" height="14"')}</span>
+        <span class="agent-session-title">${esc(s.summary)}</span>
+        <span class="agent-session-meta">${esc(formatSessionShortTime(s.updatedAt))}</span>
+      </div>
+    `).join("");
+  }
+
+  function renderActiveAgentStageHtml() {
+    const p = S.activeAgentProvider || "copilot";
+    if (p === "copilot") {
+      return renderCopilotNativeUI(true);
+    }
+    if (p === "antigravity") {
+      const agVc = (S.activityContainers || []).find(v => String(v.id).toLowerCase().includes("antigravity"));
+      if (agVc && (agVc.views || []).some(v => v.viewType === "webview")) {
+        return renderContributedActivitySidebar(agVc);
+      }
+      return renderAntigravityNativeUI(agVc);
+    }
+    if (p === "builtin:claude") {
+      return renderClaudeCodeNativeUI({ id: "claude-code-agent", extId: "Anthropic.claude-code", title: "Claude Code" });
+    }
+    if (p === "builtin:kimi") {
+      return renderKimiCodeNativeUI({ id: "kimi-code-agent", extId: "moonshot-ai.kimi-code", title: "Kimi Code" });
+    }
+    if (p === "builtin:ollama") {
+      return renderOllamaAgentNativeUI({ id: "ollama-coding-agent", extId: "local-dev.ollama-coding-agent", title: "Ollama Agent" });
+    }
+    if (p.startsWith("vc:")) {
+      const vcId = p.slice(3);
+      const allConts = [...(S.activityContainers || []), ...(S.secondaryContainers || [])];
+      const vc = allConts.find(x => x.id === vcId);
+      if (vc) {
+        const sig = `${vc.id} ${vc.extId}`.toLowerCase();
+        if (sig.includes("claude") && !(vc.views || []).some(v => v.viewType === "webview")) return renderClaudeCodeNativeUI(vc);
+        if (sig.includes("kimi") && !(vc.views || []).some(v => v.viewType === "webview")) return renderKimiCodeNativeUI(vc);
+        if (sig.includes("ollama") && !(vc.views || []).some(v => v.viewType === "webview")) return renderOllamaAgentNativeUI(vc);
+        return renderContributedActivitySidebar(vc);
+      }
+    }
+    return renderCopilotNativeUI(true);
+  }
+
+  function renderAgentsWindowBodyHtml(gitChangesCount) {
+    const providers = getCodingAgentProviders();
+    const activeProv = providers.find(x => x.id === S.activeAgentProvider) || providers[0];
+    const cur = activeTab();
+    const activePath = (cur && cur.kind === "code" && cur.path) ? cur.path : "";
+
+    return `
+      <div class="agents-win-body">
+        <div class="agents-rail">
+          <div class="agents-rail-hdr">
+            <div class="agents-rail-title-row">
+              <span class="agents-rail-brand">
+                ${I.agentsOpener || I.agentCube}
+                <span>Agents</span>
+              </span>
+              <span style="font-size:11px;opacity:0.62;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(S.workspaceName)}</span>
+            </div>
+            <button class="agents-new-session-btn" id="btn-agwin-new-session">
+              ${I.plus}
+              <span>New Agent Session</span>
+            </button>
+          </div>
+          <div class="agents-providers-sec">
+            <div class="agents-sec-lbl">Coding Agents</div>
+            ${providers.map(pr => `
+              <div class="agents-provider-row ${pr.id === activeProv.id ? "active" : ""}" data-agwin-prov="${esc(pr.id)}">
+                <span style="display:inline-flex;align-items:center">${pr.icon}</span>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(pr.label)}</span>
+                ${pr.badge ? `<span class="agents-provider-badge">${esc(pr.badge)}</span>` : ""}
+              </div>
+            `).join("")}
+          </div>
+          <div class="agents-sessions-sec">
+            <div class="agents-sec-lbl">Workspace Sessions</div>
+            <div class="vs-input-wrap">
+              <input id="agwin-session-filter" class="vs-input" placeholder="Filter agent sessions..." value="${esc(S.agentSessionFilter)}" />
+            </div>
+            <div class="agents-sessions-scroll" id="agents-sessions-scroll">
+              ${renderAgentsSessionRowsHtml()}
+            </div>
+          </div>
+        </div>
+        <div class="agents-stage">
+          <div class="agents-stage-topbar">
+            <div class="agents-stage-meta">
+              <span style="font-weight:600;display:inline-flex;align-items:center;gap:6px">${activeProv.icon} <span>${esc(activeProv.label)}</span></span>
+              <span class="agents-stage-chip">${I.branch} <span>${esc(S.git.branch || "main")}${gitChangesCount > 0 ? ` · ${gitChangesCount} changed` : ""}</span></span>
+              ${activePath ? `<span class="agents-stage-chip">${I.fileIcon(activePath, false)} <span>${esc(activePath)}</span></span>` : ""}
+            </div>
+            <button class="agents-open-editor-btn" id="btn-agwin-open-editor" title="Focus Code Editor Window">
+              ${I.files.replace('width="24" height="24"', 'width="14" height="14"')}
+              <span>Open in Editor</span>
+            </button>
+          </div>
+          <div class="agents-stage-inner" id="agents-stage-mount">
+            ${renderActiveAgentStageHtml()}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function bindAgentsSessionRowClicks(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll("[data-agwin-session]").forEach(el => {
+      el.onclick = () => {
+        S.activeAgentProvider = "copilot";
+        loadCopilotSessionById(el.dataset.agwinSession);
+        renderWorkbench();
+      };
+    });
+  }
+
+  function bindAgentsWindowEvents() {
+    const newBtn = document.getElementById("btn-agwin-new-session");
+    if (newBtn) {
+      newBtn.onclick = () => {
+        if (S.activeAgentProvider === "copilot") {
+          startNewCopilotSession();
+          renderWorkbench();
+        } else if (S.activeAgentProvider === "antigravity") {
+          S.chatHistories["antigravity-sidebar"] = [];
+          renderWorkbench();
+        } else {
+          const stage = document.getElementById("agents-stage-mount");
+          const wrap = stage && stage.querySelector("[data-chatkey]");
+          if (wrap && wrap.dataset.chatkey) delete S.chatHistories[wrap.dataset.chatkey];
+          renderWorkbench();
+        }
+      };
+    }
+    document.querySelectorAll("[data-agwin-prov]").forEach(el => {
+      el.onclick = () => {
+        S.activeAgentProvider = el.dataset.agwinProv;
+        renderWorkbench();
+      };
+    });
+    const filt = document.getElementById("agwin-session-filter");
+    if (filt) {
+      filt.oninput = () => {
+        S.agentSessionFilter = filt.value;
+        const sc = document.getElementById("agents-sessions-scroll");
+        if (sc) {
+          sc.innerHTML = renderAgentsSessionRowsHtml();
+          bindAgentsSessionRowClicks(sc);
+        }
+      };
+    }
+    bindAgentsSessionRowClicks(document.getElementById("agents-sessions-scroll"));
+    const openEdBtn = document.getElementById("btn-agwin-open-editor");
+    if (openEdBtn) {
+      openEdBtn.onclick = () => execCommand("workbench.action.focusEditorWindow");
+    }
+    const stage = document.getElementById("agents-stage-mount");
+    if (stage) {
+      bindChatInputs(stage, renderWorkbench);
+      stage.querySelectorAll("[data-toggle-agymode]").forEach(el => {
+        el.onclick = () => { S.aiUi.agyMode = S.aiUi.agyMode === "Planning" ? "Fast" : "Planning"; renderWorkbench(); };
+      });
+      stage.querySelectorAll("[data-toggle-claudeperm]").forEach(el => {
+        el.onclick = () => {
+          const modes = ["Auto-accept edits", "Ask before edits", "Plan only"];
+          S.aiUi.claudePerm = modes[(modes.indexOf(S.aiUi.claudePerm) + 1) % modes.length];
+          renderWorkbench();
+        };
+      });
+      stage.querySelectorAll("[data-ai-select]").forEach(el => {
+        el.onchange = () => { S.aiUi[el.dataset.aiSelect] = el.value; };
+      });
+      stage.querySelectorAll("[data-ollama-tog]").forEach(el => {
+        el.onclick = () => { S.aiUi[el.dataset.ollamaTog] = !S.aiUi[el.dataset.ollamaTog]; renderWorkbench(); };
+      });
+      stage.querySelectorAll("[data-quick-prompt]").forEach(el => {
+        el.onclick = () => {
+          const wrap = el.closest("[data-chatkey]");
+          if (wrap) {
+            handleAgentPrompt(wrap.dataset.chatkey, wrap.dataset.chatname || "Agent", el.dataset.quickPrompt);
+            renderWorkbench();
+          }
+        };
+      });
+      stage.querySelectorAll("[data-reload-wv]").forEach(el => {
+        el.onclick = (e) => {
+          e.stopPropagation();
+          const vid = el.dataset.reloadWv;
+          const eid = el.dataset.reloadExt;
+          delete S.webviewGens[vid];
+          S.webviewRequested[vid] = false;
+          const rec = liveWebviews.get(vid);
+          if (rec) rec.loadedGen = 0;
+          requestExtensionWebviewResolve(eid, vid, true);
+        };
+      });
+      stage.querySelectorAll("[data-cmd]").forEach(el => {
+        el.onclick = (e) => { e.stopPropagation(); execCommand(el.dataset.cmd); };
+      });
+    }
+  }
+
   function renderWorkbench() {
     saveSidebarScrollPositions();
     const root = document.getElementById("workbench");
     if (!root) return;
     const gitChangesCount = (S.git.staged ? S.git.staged.length : 0) + (S.git.unstaged ? S.git.unstaged.length : 0) + (S.git.untracked ? S.git.untracked.length : 0);
+
+    if (S.agentsWindowMode) {
+      root.innerHTML = `
+        <div class="wb-shell">
+          ${S.zenMode ? "" : renderTitleBar()}
+          ${renderAgentsWindowBodyHtml(gitChangesCount)}
+          ${renderStatusBarHtml()}
+        </div>
+        <div id="wb-overlays"></div>
+      `;
+      renderOverlays();
+      bindWorkbenchEvents();
+      bindAgentsWindowEvents();
+      syncLiveWebviewBounds();
+      return;
+    }
+
     const contribActs = visibleContributedActivities();
     const hasCopilotInstalled = S.extensions.some(e => e.id === "GitHub.copilot-chat");
 
@@ -3257,6 +3706,7 @@
     renderOverlays();
     bindWorkbenchEvents();
     syncLiveWebviewBounds();
+    if (!S.restoringSession) schedulePersistSession(80);
   }
   window.lcodeRender = renderWorkbench;
 
@@ -3291,11 +3741,49 @@
     }
   }
 
+  async function ensureTabBufferLoaded(normPath) {
+    if (!normPath) return false;
+    if (S.buffers[normPath]) return true;
+    const res = await rpc("fs.read", { path: normPath }).catch(() => null);
+    if (!res || !res.ok) return false;
+    const meta = (S.savedBufferMeta && S.savedBufferMeta[normPath]) || {};
+    const cur = meta.cursor && meta.cursor.line ? { line: Number(meta.cursor.line) || 1, col: Number(meta.cursor.col) || 1 } : { line: 1, col: 1 };
+    S.buffers[normPath] = {
+      path: normPath,
+      fullPath: res.fullPath,
+      binary: !!res.binary,
+      hex: res.hex || "",
+      content: res.content || "",
+      savedContent: res.content || "",
+      language: I.languageForFile(normPath),
+      cursor: cur,
+      selections: [{ aLine: cur.line, aCol: cur.col, hLine: cur.line, hCol: cur.col }],
+      scrollTop: Number(meta.scrollTop) || 0,
+      undoStack: [],
+      redoStack: [],
+      gitGutter: { added: [], modified: [], deleted: [] }
+    };
+    rpc("git.gutter", { file: normPath }).then(g => {
+      if (S.buffers[normPath] && g) {
+        S.buffers[normPath].gitGutter = g;
+        if (window.LCodeEditor && window.LCodeEditor.refreshGutter) window.LCodeEditor.refreshGutter(normPath);
+      }
+    }).catch(() => {});
+    return true;
+  }
+
   function mountEditorsOnly() {
     S.groups.forEach((g, idx) => {
       const mount = document.getElementById(`editor-mount-${idx}`);
       const cur = activeTab(g);
       if (!mount || !cur) return;
+      if (cur.kind === "code" && cur.path && !S.buffers[cur.path]) {
+        ensureTabBufferLoaded(cur.path).then(ok => {
+          if (ok) renderCenterEditorsOnly();
+          else closeTab(idx, cur.id);
+        });
+        return;
+      }
       if (window.LCodeEditor && window.LCodeEditor.mount) {
         window.LCodeEditor.mount(mount, g, cur, idx);
       }
@@ -3310,11 +3798,23 @@
 
     // Top Menubar Dropdown Portal (escapes #workbench stacking context so it always floats above all webviews!)
     if (S.openMenuIdx >= 0 && S.menus && S.menus[S.openMenuIdx]) {
+      const curMenu = S.menus[S.openMenuIdx];
       const trig = document.querySelector(`.menu-top[data-midx="${S.openMenuIdx}"]`);
       const r = trig ? trig.getBoundingClientRect() : { left: 42 + S.openMenuIdx * 48, bottom: 32 };
+      let menuItems = curMenu.items || [];
+      if (curMenu.title === "Window" && S.openWindows && S.openWindows.length > 0) {
+        menuItems = [
+          ...menuItems,
+          { separator: true },
+          ...S.openWindows.map(w => ({
+            label: `${w.active ? "✓ " : "   "}${w.title || "Lube Code"}`,
+            winId: w.id
+          }))
+        ];
+      }
       html += `
         <div class="menu-dropdown" style="position:fixed;left:${Math.round(r.left)}px;top:${Math.round(r.bottom)}px;z-index:10350;pointer-events:auto">
-          ${renderMenuItemsHtml(S.menus[S.openMenuIdx].items)}
+          ${renderMenuItemsHtml(menuItems)}
         </div>
       `;
     }
@@ -3476,6 +3976,15 @@
         S.openMenuIdx = -1;
         renderOverlays();
         if (cmd) execCommand(cmd);
+      };
+    });
+    document.querySelectorAll("#wb-body-overlays .menu-dropdown [data-focuswin]").forEach(el => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        const wid = Number(el.dataset.focuswin);
+        S.openMenuIdx = -1;
+        renderOverlays();
+        if (wid > 0) rpc("window.action", { winId: wid, action: "focus" }).catch(() => {});
       };
     });
 
@@ -4624,6 +5133,7 @@
             { label: "Open Chat", accel: "⌃⌘I", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); } },
             { label: "New Chat", accel: "⌘N", action: () => { S.auxMode = "copilot"; S.auxVisible = true; startNewCopilotSession(); renderWorkbench(); } },
             { label: "Show Chats...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); openCopilotHistoryPicker(); } },
+            { label: "Open in Agents", accel: "⇧⌘A", action: () => execCommand("workbench.action.openAgentsWindow") },
             { separator: true },
             { label: "Open Chat in Primary Side Bar", action: () => { S.activeActivity = "copilot-chat"; S.sidebarVisible = true; renderWorkbench(); } },
             { label: "Configure Tools...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; S.copilot.popover = "tools"; renderWorkbench(); } }
@@ -4637,24 +5147,51 @@
     if (ccAgentHub) {
       ccAgentHub.onclick = (e) => {
         e.stopPropagation();
+        execCommand(S.agentsWindowMode ? "workbench.action.focusEditorWindow" : "workbench.action.openAgentsWindow");
+      };
+      ccAgentHub.oncontextmenu = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         const r = ccAgentHub.getBoundingClientRect();
+        const providers = getCodingAgentProviders();
         const items = [
-          { label: "GitHub Copilot Chat", accel: "⌃⌘I", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); } },
-          { label: "Google Antigravity", action: () => execCommand("antigravity.panel.focus") }
-        ];
-        for (const sc of (S.secondaryContainers || [])) {
-          items.push({ label: sc.title, action: () => { S.auxMode = "secvc:" + sc.id; S.auxVisible = true; renderWorkbench(); } });
-        }
-        for (const vc of (S.activityContainers || [])) {
-          if (!String(vc.id).toLowerCase().includes("antigravity")) {
-            items.push({ label: vc.title, action: () => { S.activeActivity = "extvc:" + vc.id; S.sidebarVisible = true; renderWorkbench(); } });
-          }
-        }
-        items.push(
+          {
+            label: S.agentsWindowMode ? "Open in Editor Window" : "Open Workspace in Agents Window",
+            accel: S.agentsWindowMode ? "" : "⇧⌘A",
+            action: () => execCommand(S.agentsWindowMode ? "workbench.action.focusEditorWindow" : "workbench.action.openAgentsWindow")
+          },
+          {
+            label: `${S.agentsWindowMode ? "✓ " : "   "}Agents Workspace Mode`,
+            action: () => { S.agentsWindowMode = !S.agentsWindowMode; renderWorkbench(); }
+          },
           { separator: true },
-          { label: "Workbench Settings...", accel: "⌘,", action: () => execCommand("workbench.action.openSettings") }
-        );
-        S.ctxMenu = { x: Math.max(8, Math.round(r.left - 80)), y: Math.round(r.bottom + 4), items };
+          ...providers.map(pr => ({
+            label: pr.label,
+            accel: pr.id === "copilot" ? "⌃⌘I" : "",
+            action: () => {
+              if (S.agentsWindowMode) {
+                S.activeAgentProvider = pr.id;
+                renderWorkbench();
+              } else if (pr.id === "copilot") {
+                S.auxMode = "copilot";
+                S.auxVisible = true;
+                renderWorkbench();
+              } else if (pr.id === "antigravity") {
+                execCommand("antigravity.panel.focus");
+              } else if (pr.vc) {
+                const isSec = (S.secondaryContainers || []).some(s => s.id === pr.vc.id);
+                if (isSec) { S.auxMode = "secvc:" + pr.vc.id; S.auxVisible = true; }
+                else { S.activeActivity = "extvc:" + pr.vc.id; S.sidebarVisible = true; }
+                renderWorkbench();
+              } else {
+                S.activeAgentProvider = pr.id;
+                S.agentsWindowMode = true;
+                renderWorkbench();
+              }
+            }
+          }))
+        ];
+        S.ctxMenu = { x: Math.max(8, Math.round(r.left - 60)), y: Math.round(r.bottom + 4), items };
         renderOverlays();
       };
     }
@@ -4825,16 +5362,28 @@
 
     document.querySelectorAll(".menu-top").forEach(el => {
       const idx = Number(el.dataset.midx);
+      const refreshWinListIfNeeded = (mIdx) => {
+        if (mIdx >= 0 && S.menus && S.menus[mIdx] && S.menus[mIdx].title === "Window") {
+          rpc("window.list").then(ws => {
+            if (Array.isArray(ws)) {
+              S.openWindows = ws;
+              if (S.openMenuIdx === mIdx) renderOverlays();
+            }
+          }).catch(() => {});
+        }
+      };
       el.onclick = (e) => {
         if (e.target.closest(".menu-dropdown")) return;
         e.stopPropagation();
         S.openMenuIdx = S.openMenuIdx === idx ? -1 : idx;
         renderWorkbench();
+        refreshWinListIfNeeded(S.openMenuIdx);
       };
       el.onmouseenter = () => {
         if (S.openMenuIdx >= 0 && S.openMenuIdx !== idx) {
           S.openMenuIdx = idx;
           renderWorkbench();
+          refreshWinListIfNeeded(idx);
         }
       };
     });
@@ -5022,8 +5571,14 @@
     if (meta && !e.shiftKey && key === "s") { e.preventDefault(); execCommand("workbench.action.files.save"); return; }
     if (meta && e.shiftKey && key === "s") { e.preventDefault(); execCommand("workbench.action.files.saveAs"); return; }
     if (meta && !e.shiftKey && key === "w") { e.preventDefault(); execCommand("workbench.action.closeActiveEditor"); return; }
+    if (meta && e.shiftKey && key === "w") { e.preventDefault(); execCommand("workbench.action.closeWindow"); return; }
+    if (e.ctrlKey && !e.metaKey && !e.shiftKey && key === "w") { e.preventDefault(); execCommand("workbench.action.switchWindow"); return; }
     if (meta && !e.shiftKey && key === "n") { e.preventDefault(); execCommand("workbench.action.files.newUntitledFile"); return; }
+    if (meta && e.shiftKey && key === "n") { e.preventDefault(); execCommand("workbench.action.newWindow"); return; }
+    if (meta && e.shiftKey && e.key === "]") { e.preventDefault(); execCommand("workbench.action.nextEditor"); return; }
+    if (meta && e.shiftKey && e.key === "[") { e.preventDefault(); execCommand("workbench.action.previousEditor"); return; }
     if (meta && !e.shiftKey && e.key === "\\") { e.preventDefault(); execCommand("workbench.action.splitEditor"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "a") { e.preventDefault(); execCommand("workbench.action.openAgentsWindow"); return; }
     if (meta && e.shiftKey && key === "e") { e.preventDefault(); execCommand("workbench.view.explorer"); return; }
     if (meta && e.shiftKey && key === "f") { e.preventDefault(); execCommand("workbench.view.search"); return; }
     if (e.ctrlKey && e.shiftKey && key === "g") { e.preventDefault(); execCommand("workbench.view.scm"); return; }
@@ -5033,54 +5588,243 @@
     if (meta && e.shiftKey && key === "u") { e.preventDefault(); execCommand("workbench.action.output.toggleOutput"); return; }
   });
 
+  let persistTimer = null;
+
+  function buildSessionSnapshot() {
+    const restorableKinds = new Set(["code", "welcome", "settings", "keybindings", "markdown"]);
+    const bufferStates = {};
+    const groupsSnap = S.groups.map((g, idx) => {
+      const tabs = (g.tabs || [])
+        .filter(t => t && restorableKinds.has(t.kind))
+        .map(t => {
+          if ((t.kind === "code" || t.kind === "markdown") && t.path) {
+            const buf = S.buffers[t.path];
+            const prevMeta = (S.savedBufferMeta && S.savedBufferMeta[t.path]) || {};
+            if (buf) {
+              const st = {
+                cursor: buf.cursor || { line: 1, col: 1 },
+                scrollTop: Math.round(buf.scrollTop || 0)
+              };
+              if ((t.dirty || t.path.startsWith("Untitled-")) && typeof buf.content === "string" && buf.content.length < 512000) {
+                st.dirty = true;
+                st.dirtyContent = buf.content;
+                st.savedContent = typeof buf.savedContent === "string" ? buf.savedContent : "";
+              }
+              bufferStates[t.path] = st;
+            } else if (prevMeta.cursor || prevMeta.scrollTop) {
+              bufferStates[t.path] = prevMeta;
+            }
+          }
+          return {
+            id: t.id,
+            kind: t.kind,
+            title: t.title,
+            path: t.path || "",
+            preview: !!t.preview,
+            dirty: !!t.dirty
+          };
+        });
+      let actId = g.activeTabId || "";
+      if (actId && !tabs.some(t => t.id === actId)) {
+        actId = tabs[0] ? tabs[0].id : "";
+      }
+      return {
+        id: g.id != null ? g.id : idx,
+        flex: typeof g.flex === "number" ? g.flex : 1,
+        activeTabId: actId,
+        tabs
+      };
+    });
+
+    return {
+      workspace: S.workspace || "",
+      hasSavedGroups: true,
+      groups: groupsSnap,
+      activeGroupIdx: Math.min(Math.max(0, S.activeGroupIdx || 0), Math.max(0, groupsSnap.length - 1)),
+      bufferStates,
+      selectedTreePath: S.selectedTreePath || "",
+      expandedDirs: [...S.expandedDirs],
+      activeActivity: S.activeActivity || "explorer",
+      sidebarVisible: S.sidebarVisible !== false,
+      sidebarWidth: S.sidebarWidth || 260,
+      auxVisible: !!S.auxVisible,
+      auxWidth: S.auxWidth || 310,
+      auxMode: S.auxMode || "copilot",
+      panelVisible: !!S.panelVisible,
+      panelHeight: S.panelHeight || 228,
+      activePanelTab: S.activePanelTab || "terminal",
+      sidebarScrollTop: Math.round(S.sidebarScrollTop || 0),
+      activityOrder: S.activityOrder || [],
+      auxTabOrder: S.auxTabOrder || [],
+      panelTabOrder: S.panelTabOrder || ["problems", "output", "debug_console", "terminal", "ports"],
+      updatedAt: Date.now()
+    };
+  }
+
   function persistSession() {
+    if (S.restoringSession || S.agentsWindowMode || !S.workspace || S.workspace === "/") return;
     try {
-      const openPaths = activeGroup().tabs.filter(t => t.kind === "code" && !t.path.startsWith("Untitled-")).map(t => t.path);
-      const cur = activeTab();
-      const payload = JSON.stringify({
-        workspace: S.workspace || "",
-        openPaths,
-        activePath: cur && cur.kind === "code" ? cur.path : "",
-        activeActivity: S.activeActivity,
-        panelVisible: S.panelVisible,
-        activePanelTab: S.activePanelTab,
-        sidebarScrollTop: S.sidebarScrollTop
-      });
-      sessionStorage.setItem("lcode_session", payload);
-      if (S.workspace) sessionStorage.setItem("lcode_session:" + S.workspace, payload);
+      saveSidebarScrollPositions();
+      const snap = buildSessionSnapshot();
+      const raw = JSON.stringify(snap);
+      sessionStorage.setItem("lcode_session", raw);
+      sessionStorage.setItem("lcode_session:" + S.workspace, raw);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        rpc("session.save", { workspace: S.workspace, session: snap }).catch(() => {});
+      }
     } catch (_) {}
   }
 
-  async function restoreSession() {
+  function schedulePersistSession(delayMs = 120) {
+    if (S.restoringSession || S.agentsWindowMode || !S.workspace || S.workspace === "/") return;
+    if (persistTimer) clearTimeout(persistTimer);
+    if (delayMs <= 0) {
+      persistTimer = null;
+      persistSession();
+      return;
+    }
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      persistSession();
+    }, delayMs);
+  }
+  window.lcodeSchedulePersistSession = schedulePersistSession;
+
+  function flushSessionBeacon() {
+    if (S.restoringSession || S.agentsWindowMode || !S.workspace || S.workspace === "/") return;
     try {
-      let raw = S.workspace ? sessionStorage.getItem("lcode_session:" + S.workspace) : null;
-      if (!raw) raw = sessionStorage.getItem("lcode_session");
-      if (!raw) return;
-      const sess = JSON.parse(raw);
-      if (sess.workspace && S.workspace && sess.workspace !== S.workspace) return;
+      saveSidebarScrollPositions();
+      const snap = buildSessionSnapshot();
+      const payload = JSON.stringify({ workspace: S.workspace, session: snap });
+      sessionStorage.setItem("lcode_session", payload);
+      sessionStorage.setItem("lcode_session:" + S.workspace, JSON.stringify(snap));
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon("/api/session", payload);
+      }
+    } catch (_) {}
+  }
+  window.addEventListener("pagehide", flushSessionBeacon);
+  window.addEventListener("beforeunload", flushSessionBeacon);
+
+  function restoreWorkspaceSession(diskSess) {
+    try {
+      let sess = (diskSess && diskSess.valid) ? diskSess : null;
+      if (!sess) {
+        let raw = S.workspace ? sessionStorage.getItem("lcode_session:" + S.workspace) : null;
+        if (!raw) raw = sessionStorage.getItem("lcode_session");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const candidate = parsed && parsed.session ? parsed.session : parsed;
+          if (candidate && (!candidate.workspace || candidate.workspace === S.workspace)) {
+            sess = candidate;
+          }
+        }
+      }
+      if (!sess) return;
+
       if (sess.activeActivity) S.activeActivity = sess.activeActivity;
-      if (sess.panelVisible != null) S.panelVisible = sess.panelVisible;
+      if (sess.sidebarVisible != null) S.sidebarVisible = !!sess.sidebarVisible;
+      if (sess.sidebarWidth) S.sidebarWidth = Math.max(160, Number(sess.sidebarWidth) || 260);
+      if (sess.auxVisible != null) S.auxVisible = !!sess.auxVisible;
+      if (sess.auxWidth) S.auxWidth = Math.max(200, Number(sess.auxWidth) || 310);
+      if (sess.auxMode) S.auxMode = sess.auxMode;
+      if (sess.panelVisible != null) S.panelVisible = !!sess.panelVisible;
+      if (sess.panelHeight) S.panelHeight = Math.max(110, Number(sess.panelHeight) || 228);
       if (sess.activePanelTab) S.activePanelTab = sess.activePanelTab;
-      if (sess.sidebarScrollTop) S.sidebarScrollTop = sess.sidebarScrollTop;
-      if (sess.openPaths && sess.openPaths.length) {
-        S.groups[0].tabs = [];
-        for (const p of sess.openPaths) await openFile(p, { preview: false });
-        if (sess.activePath) await openFile(sess.activePath, { preview: false });
+      if (sess.sidebarScrollTop != null) S.sidebarScrollTop = Number(sess.sidebarScrollTop) || 0;
+      if (sess.selectedTreePath != null) S.selectedTreePath = sess.selectedTreePath;
+      if (Array.isArray(sess.expandedDirs)) S.expandedDirs = new Set(sess.expandedDirs);
+      if (Array.isArray(sess.activityOrder) && sess.activityOrder.length) S.activityOrder = sess.activityOrder;
+      if (Array.isArray(sess.auxTabOrder) && sess.auxTabOrder.length) S.auxTabOrder = sess.auxTabOrder;
+      if (Array.isArray(sess.panelTabOrder) && sess.panelTabOrder.length) S.panelTabOrder = sess.panelTabOrder;
+
+      S.savedBufferMeta = (sess.bufferStates && typeof sess.bufferStates === "object") ? sess.bufferStates : {};
+
+      // Restore cursor/scroll metadata and any dirty / Untitled hot-exit buffers
+      for (const [p, st] of Object.entries(S.savedBufferMeta)) {
+        if (!st || typeof st !== "object") continue;
+        const cur = st.cursor && st.cursor.line ? { line: Number(st.cursor.line) || 1, col: Number(st.cursor.col) || 1 } : { line: 1, col: 1 };
+        const sTop = Number(st.scrollTop) || 0;
+        if (st.dirty && typeof st.dirtyContent === "string") {
+          const existing = S.buffers[p];
+          S.buffers[p] = {
+            path: p,
+            fullPath: (existing && existing.fullPath) || p,
+            binary: false,
+            hex: "",
+            content: st.dirtyContent,
+            savedContent: existing ? existing.savedContent : (typeof st.savedContent === "string" ? st.savedContent : ""),
+            language: I.languageForFile(p),
+            cursor: cur,
+            selections: [{ aLine: cur.line, aCol: cur.col, hLine: cur.line, hCol: cur.col }],
+            scrollTop: sTop,
+            undoStack: [],
+            redoStack: [],
+            gitGutter: (existing && existing.gitGutter) || { added: [], modified: [], deleted: [] }
+          };
+        } else if (S.buffers[p]) {
+          S.buffers[p].cursor = cur;
+          S.buffers[p].selections = [{ aLine: cur.line, aCol: cur.col, hLine: cur.line, hCol: cur.col }];
+          S.buffers[p].scrollTop = sTop;
+        }
+      }
+
+      if (sess.hasSavedGroups && Array.isArray(sess.groups) && sess.groups.length > 0) {
+        const rebuiltGroups = sess.groups.map((g, idx) => {
+          const tabs = (g.tabs || []).map(t => ({
+            id: t.id,
+            kind: t.kind || "code",
+            title: t.title || (t.path ? t.path.split("/").pop() : "Tab"),
+            path: t.path || "",
+            preview: !!t.preview,
+            dirty: !!(t.dirty && S.savedBufferMeta[t.path] && S.savedBufferMeta[t.path].dirty)
+          }));
+          let actId = g.activeTabId || "";
+          if (actId && !tabs.some(x => x.id === actId)) actId = tabs[0] ? tabs[0].id : "";
+          return {
+            id: g.id != null ? g.id : idx,
+            flex: typeof g.flex === "number" ? g.flex : 1,
+            tabs,
+            activeTabId: actId
+          };
+        });
+        S.groups = rebuiltGroups;
+        S.activeGroupIdx = Math.min(Math.max(0, Number(sess.activeGroupIdx) || 0), S.groups.length - 1);
+      } else if (Array.isArray(sess.openPaths) && sess.openPaths.length > 0) {
+        const tabs = sess.openPaths.map(p => ({
+          id: "file:" + p,
+          kind: "code",
+          title: p.split("/").pop(),
+          path: p,
+          preview: false,
+          dirty: false
+        }));
+        const actId = sess.activePath ? ("file:" + sess.activePath) : tabs[0].id;
+        S.groups = [{ id: 0, flex: 1, tabs, activeTabId: actId }];
+        S.activeGroupIdx = 0;
+      }
+
+      const curTab = activeTab();
+      if (curTab && curTab.path) {
+        S.selectedTreePath = curTab.path;
+        rpc("window.setTitle", { title: `${curTab.title} — ${S.workspaceName} — Lube Code` }).catch(() => {});
       }
     } catch (_) {}
   }
 
   async function applyWorkspaceInitPayload(init, isSwitch = false) {
     if (!init) return;
+    if (isSwitch && S.workspace && init.workspace && S.workspace !== init.workspace) {
+      persistSession();
+    }
+    S.restoringSession = true;
     if (isSwitch) {
-      if (S.workspace && init.workspace && S.workspace !== init.workspace) {
-        persistSession();
-      }
       for (const rec of liveWebviews.values()) {
         try { rec.iframe.remove(); } catch (_) {}
       }
       liveWebviews.clear();
       S.buffers = {};
+      S.savedBufferMeta = {};
       S.expandedDirs = new Set();
       S.dirChildren = {};
       S.selectedTreePath = "";
@@ -5132,7 +5876,7 @@
             savedContent: res.content || "",
             language: I.languageForFile(relP),
             cursor: { line: 1, col: 1 },
-            selections: [],
+            selections: [{ aLine: 1, aCol: 1, hLine: 1, hCol: 1 }],
             scrollTop: 0,
             undoStack: [],
             redoStack: [],
@@ -5145,13 +5889,14 @@
     if (init.hotCount != null && init.hotCount > S.hotCount) S.hotCount = init.hotCount;
     applyTheme(init.theme);
     try { if (init.theme) localStorage.setItem("lcode_cached_theme", JSON.stringify(init.theme)); } catch (_) {}
-    document.title = `${S.workspaceName} — Lube Code`;
-    await restoreSession();
+    document.title = S.agentsWindowMode ? `Agents — ${S.workspaceName} — Lube Code` : `${S.workspaceName} — Lube Code`;
+    restoreWorkspaceSession(init.workspaceSession);
 
     for (const req of (init.openRequests || [])) {
       if (req.kind === "file") await openFile(req.path);
       else if (req.kind === "diff") await openCompareFiles(req.left, req.right);
     }
+    S.restoringSession = false;
     if (S.panelVisible && S.activePanelTab === "terminal") ensureTerminal();
 
     // RENDER FIRST: commit the entire Workbench + Editor paint BEFORE scanning Explorer files or Git status!
@@ -5159,9 +5904,7 @@
 
     if (init.treeDeferred || init.gitDeferred) {
       const targetWs = S.workspace;
-      requestAnimationFrame(() => {
-        setTimeout(() => { hydrateWorkspaceAfterPaint(targetWs); }, 0);
-      });
+      setTimeout(() => { hydrateWorkspaceAfterPaint(targetWs); }, 16);
     }
   }
 

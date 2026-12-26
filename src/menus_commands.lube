@@ -94,6 +94,7 @@ fn build_native_menus(): List {
       items: [
         {label: "Command Palette...", command: "workbench.action.showCommands", key: "p", mods: ["cmd", "shift"], accel: "⇧⌘P"},
         {label: "Open View...", command: "workbench.action.openView"},
+        {label: "Open in Agents", command: "workbench.action.openAgentsWindow", key: "a", mods: ["cmd", "shift"], accel: "⇧⌘A"},
         {separator: true},
         {
           label: "Appearance",
@@ -195,6 +196,28 @@ fn build_native_menus(): List {
       ]
     },
     {
+      title: "Window",
+      items: [
+        {label: "Minimize", selector: "performMiniaturize:", command: "workbench.action.minimizeWindow", key: "m", mods: ["cmd"], accel: "⌘M"},
+        {label: "Zoom", selector: "performZoom:", command: "workbench.action.zoomWindow"},
+        {label: "Tile Window to Left of Screen", command: "workbench.action.tileWindowLeft"},
+        {label: "Tile Window to Right of Screen", command: "workbench.action.tileWindowRight"},
+        {label: "Maximize Window", command: "workbench.action.maximizeWindow"},
+        {label: "Center Window", command: "workbench.action.centerWindow"},
+        {separator: true},
+        {label: "Switch Window...", command: "workbench.action.switchWindow", key: "w", mods: ["ctrl"], accel: "⌃W"},
+        {separator: true},
+        {label: "New Window", command: "workbench.action.newWindow", key: "n", mods: ["cmd", "shift"], accel: "⇧⌘N"},
+        {label: "Open in Agents", command: "workbench.action.openAgentsWindow", key: "a", mods: ["cmd", "shift"], accel: "⇧⌘A"},
+        {label: "Close Window", command: "workbench.action.closeWindow", key: "w", mods: ["cmd", "shift"], accel: "⇧⌘W"},
+        {separator: true},
+        {label: "Show Next Tab", command: "workbench.action.nextEditor", accel: "⇧⌘]"},
+        {label: "Show Previous Tab", command: "workbench.action.previousEditor", accel: "⇧⌘["},
+        {separator: true},
+        {label: "Bring All to Front", selector: "arrangeInFront:", command: "workbench.action.bringAllToFront"}
+      ]
+    },
+    {
       title: "Help",
       items: [
         {label: "Welcome", command: "workbench.action.openWalkthrough"},
@@ -248,6 +271,8 @@ fn get_all_commands(): List {
     {command: "workbench.extensions.action.installVSIX", title: "Extensions: Install from VSIX...", category: "Extensions", keybinding: ""},
     {command: "workbench.action.installCommandLine", title: "Shell Command: Install 'lcode' command in PATH", category: "Shell Command", keybinding: ""},
     {command: "workbench.action.uninstallCommandLine", title: "Shell Command: Uninstall 'lcode' command from PATH", category: "Shell Command", keybinding: ""},
+    {command: "workbench.action.openAgentsWindow", title: "Agents: Open Workspace in Agents Window", category: "Agents", keybinding: "⇧⌘A"},
+    {command: "workbench.action.focusEditorWindow", title: "Agents: Open in Editor Window", category: "Agents", keybinding: ""},
     {command: "workbench.action.reloadWindow", title: "Developer: Reload Window", category: "Developer", keybinding: "⌘R"}
   ]
   return cmds + extras

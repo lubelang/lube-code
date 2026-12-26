@@ -121,4 +121,32 @@ fn add_recent_workspace(path: str) {
   }
   write_file("{lcode_home_dir()}/User/recent.json", lcode_os.json_stringify(out, true) + "\n")
 }
+
+fn load_all_workspace_sessions(): Object {
+  imut p = "{lcode_home_dir()}/User/workspace_sessions.json"
+  if not fs.exists(p) { return {} }
+  try {
+    imut parsed = lcode_os.json_parse(read_file(p), {})
+    if type(parsed) == "Object" { return parsed }
+  } catch _ {}
+  return {}
+}
+
+fn load_workspace_session(workspace: str): Object {
+  if workspace == "" or workspace == "/" { return {valid: false} }
+  imut all = load_all_workspace_sessions()
+  if has(all, workspace) and type(all[workspace]) == "Object" {
+    mut s = all[workspace]
+    s["valid"] = true
+    return s
+  }
+  return {valid: false}
+}
+
+fn save_workspace_session(workspace: str, session: Object) {
+  if workspace == "" or workspace == "/" { return }
+  mut all = load_all_workspace_sessions()
+  all[workspace] = session
+  write_file("{lcode_home_dir()}/User/workspace_sessions.json", lcode_os.json_stringify(all, true) + "\n")
+}
 // Live Git SCM & Gutter Diff active

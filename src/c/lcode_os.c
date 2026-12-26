@@ -1448,8 +1448,16 @@ static int ensure_cocoa(void) {
 }
 
 static MacWin *find_win(int wid) {
+    if (wid == 0 && g_app) {
+        id key_w = send_id(g_app, "keyWindow");
+        if (key_w) {
+            for (int i = 0; i < MAX_WINS; i++) {
+                if (g_wins[i].used && g_wins[i].open && g_wins[i].win == key_w) return &g_wins[i];
+            }
+        }
+    }
     for (int i = 0; i < MAX_WINS; i++) {
-        if (g_wins[i].used && (wid == 0 || g_wins[i].id == wid)) return &g_wins[i];
+        if (g_wins[i].used && g_wins[i].open && (wid == 0 || g_wins[i].id == wid)) return &g_wins[i];
     }
     return NULL;
 }
@@ -1610,7 +1618,7 @@ static LubeValue fn_window_open(LubeVM *vm, int argc, const LubeValue *argv) {
     id dark_app = SEND(id(*)(id, SEL, id))(cls("NSAppearance"), sel("appearanceNamed:"), ns_str("NSAppearanceNameDarkAqua"));
     if (dark_app) send_obj(win, "setAppearance:", dark_app);
     id bg = SEND(id(*)(id, SEL, double, double, double, double))(
-        cls("NSColor"), sel("colorWithSRGBRed:green:blue:alpha:"), 0.118, 0.118, 0.118, 1.0);
+        cls("NSColor"), sel("colorWithSRGBRed:green:blue:alpha:"), 0.071, 0.075, 0.078, 1.0);
     send_obj(win, "setBackgroundColor:", bg);
 
     id cfg = send_id(send_id(cls("WKWebViewConfiguration"), "alloc"), "init");
@@ -1737,9 +1745,9 @@ static LubeValue fn_window_set_appearance(LubeVM *vm, int argc, const LubeValue 
     (void)vm;
     int wid = (int)lube->number(argv[0]);
     int is_dark = lube->truthy(argv[1]);
-    double r = argc >= 3 ? lube->number(argv[2]) : (is_dark ? 0.118 : 0.96);
-    double g = argc >= 4 ? lube->number(argv[3]) : (is_dark ? 0.118 : 0.96);
-    double b = argc >= 5 ? lube->number(argv[4]) : (is_dark ? 0.118 : 0.96);
+    double r = argc >= 3 ? lube->number(argv[2]) : (is_dark ? 0.071 : 0.96);
+    double g = argc >= 4 ? lube->number(argv[3]) : (is_dark ? 0.075 : 0.96);
+    double b = argc >= 5 ? lube->number(argv[4]) : (is_dark ? 0.078 : 0.96);
     MacWin *mw = find_win(wid);
     if (!mw || !mw->open) return lube->boolean(0);
     void *pool = ar_push();
@@ -1765,13 +1773,39 @@ static LubeValue fn_window_action(LubeVM *vm, int argc, const LubeValue *argv) {
     (void)argc;
     int wid = (int)lube->number(argv[0]);
     const char *act = lube->str(argv[1], NULL);
+    if (!act) return lube->boolean(0);
+    if (strcmp(act, "front") == 0 || strcmp(act, "bringAllToFront") == 0) {
+        if (!g_app) return lube->boolean(0);
+        void *pool = ar_push();
+        send_obj(g_app, "arrangeInFront:", NULL);
+        send_bool(g_app, "activateIgnoringOtherApps:", 1);
+        ar_pop(pool);
+        return lube->boolean(1);
+    }
     MacWin *mw = find_win(wid);
-    if (!mw || !mw->open || !act) return lube->boolean(0);
+    if (!mw || !mw->open) return lube->boolean(0);
     void *pool = ar_push();
     if (strcmp(act, "minimize") == 0) send_obj(mw->win, "performMiniaturize:", NULL);
     else if (strcmp(act, "zoom") == 0) send_obj(mw->win, "performZoom:", NULL);
     else if (strcmp(act, "fullscreen") == 0) send_obj(mw->win, "toggleFullScreen:", NULL);
-    else if (strcmp(act, "focus") == 0) {
+    else if (strcmp(act, "center") == 0) send_void(mw->win, "center");
+    else if (strcmp(act, "tileLeft") == 0 || strcmp(act, "tileRight") == 0 || strcmp(act, "maximize") == 0) {
+        id scr = send_id(mw->win, "screen");
+        if (!scr) scr = send_id(cls("NSScreen"), "mainScreen");
+        if (scr) {
+            CRect vf = SEND(CRect(*)(id, SEL))(scr, sel("visibleFrame"));
+            CRect target = vf;
+            if (strcmp(act, "tileLeft") == 0) {
+                target.size.w = floor(vf.size.w * 0.5);
+            } else if (strcmp(act, "tileRight") == 0) {
+                double half = floor(vf.size.w * 0.5);
+                target.origin.x = vf.origin.x + half;
+                target.size.w = vf.size.w - half;
+            }
+            SEND(void (*)(id, SEL, CRect, signed char, signed char))(
+                mw->win, sel("setFrame:display:animate:"), target, 1, 1);
+        }
+    } else if (strcmp(act, "focus") == 0) {
         send_obj(mw->win, "makeKeyAndOrderFront:", NULL);
         send_bool(g_app, "activateIgnoringOtherApps:", 1);
     } else if (strcmp(act, "close") == 0) {
@@ -1788,6 +1822,28 @@ static LubeValue fn_window_action(LubeVM *vm, int argc, const LubeValue *argv) {
     (void)argv;
     return lube->boolean(0);
 #endif
+}
+
+static LubeValue fn_window_list(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)argc;
+    (void)argv;
+    LubeValue list = lube->new_list(vm);
+#if defined(__APPLE__)
+    void *pool = ar_push();
+    id key_w = g_app ? send_id(g_app, "keyWindow") : NULL;
+    for (int i = 0; i < MAX_WINS; i++) {
+        if (g_wins[i].used && g_wins[i].open && g_wins[i].win) {
+            LubeValue o = lube->new_object(vm);
+            const char *t = utf8_of(send_id(g_wins[i].win, "title"));
+            lube->object_set(vm, o, "id", lube->number_value((double)g_wins[i].id));
+            lube->object_set(vm, o, "title", lube->new_str(vm, t, strlen(t)));
+            lube->object_set(vm, o, "active", lube->boolean(g_wins[i].win == key_w));
+            lube->list_push(list, o);
+        }
+    }
+    ar_pop(pool);
+#endif
+    return list;
 }
 
 static LubeValue fn_window_count(LubeVM *vm, int argc, const LubeValue *argv) {
@@ -1933,6 +1989,11 @@ static LubeValue fn_menu_set(LubeVM *vm, int argc, const LubeValue *argv) {
         id sub = build_nsmenu(vm, title, iv);
         send_obj(top_item, "setSubmenu:", sub);
         send_obj(menubar, "addItem:", top_item);
+        if (strcmp(title, "Window") == 0) {
+            send_obj(g_app, "setWindowsMenu:", sub);
+        } else if (strcmp(title, "Help") == 0) {
+            send_obj(g_app, "setHelpMenu:", sub);
+        }
     }
     send_obj(g_app, "setMainMenu:", menubar);
     ar_pop(pool);
@@ -2156,6 +2217,7 @@ LUBE_PLUGIN(lcode_os) {
     lube->function(plugin, "window_set_title", fn_window_set_title, 2, 2);
     lube->function(plugin, "window_set_appearance", fn_window_set_appearance, 2, 5);
     lube->function(plugin, "window_action", fn_window_action, 2, 2);
+    lube->function(plugin, "window_list", fn_window_list, 0, 0);
     lube->function(plugin, "window_count", fn_window_count, 0, 0);
     lube->function(plugin, "window_snapshot", fn_window_snapshot, 2, 3);
     lube->function(plugin, "menu_set", fn_menu_set, 1, 1);

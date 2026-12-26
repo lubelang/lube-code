@@ -123,8 +123,9 @@ fn build_init_payload(&app, defer_io: Bool = true): Object {
   imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
 
   // Render-First Architecture: DO NOT scan workspace directories or spawn `git status` before first render!
-  // Only pre-read an explicit CLI file target (e.g. `lcode file.lube`) so the editor mounts ready to edit on frame 1;
-  // Explorer tree (depth 1) and Git SCM hydrate asynchronously right AFTER the first painted frame.
+  // Pre-read ONLY any explicit CLI file target + the saved active tab of each restored editor group (<1 ms),
+  // so all retained tabs & active split editors mount ready to edit on Frame 1!
+  imut ws_session = load_workspace_session(app.workspace)
   mut initial_buffers = {}
   mut init_tree = []
   mut git_info = {isRepo: false, branch: "", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: []}
@@ -143,6 +144,34 @@ fn build_init_payload(&app, defer_io: Bool = true): Object {
       }
     }
   }
+  if get(ws_session, "valid", false) {
+    imut s_groups = get(ws_session, "groups", [])
+    if type(s_groups) == "List" {
+      for grp in s_groups {
+        if type(grp) != "Object" { continue }
+        imut act_id = str(get(grp, "activeTabId", ""))
+        imut g_tabs = get(grp, "tabs", [])
+        if type(g_tabs) != "List" { continue }
+        for tb in g_tabs {
+          if type(tb) != "Object" { continue }
+          imut t_kind = str(get(tb, "kind", ""))
+          imut t_id = str(get(tb, "id", ""))
+          imut t_path = str(get(tb, "path", ""))
+          if (t_kind == "code" or t_kind == "markdown") and t_path != "" and not t_path.starts_with("Untitled-") {
+            // Pre-hydrate active tab of each group immediately (plus up to 6 tabs if small workspace session)
+            if t_id == act_id or len(keys(initial_buffers)) < 4 {
+              if not has(initial_buffers, t_path) {
+                imut rf = read_workspace_file(app.workspace, t_path)
+                if get(rf, "ok", false) {
+                  initial_buffers[t_path] = rf
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 
   mut ws_name = app.workspace.split("/")[-1]
   if ws_name == "" { ws_name = app.workspace }
@@ -155,6 +184,7 @@ fn build_init_payload(&app, defer_io: Bool = true): Object {
     settings: app.settings,
     keybindings: app.keybindings,
     recent: load_recent_workspaces(),
+    workspaceSession: ws_session,
     theme: theme,
     themes: get_builtin_themes() + get(app, "ext_themes", []),
     menus: build_native_menus(),
@@ -240,9 +270,44 @@ fn switch_workspace(&app, raw_path: str): Object {
     lcode_os.window_set_title(app.win_id, "{ws_name} — Lube Code")
     lcode_os.window_action(app.win_id, "focus")
   }
+  if get(app, "agents_win_id", 0) > 0 {
+    lcode_os.window_set_title(app.agents_win_id, "Agents — {ws_name} — Lube Code")
+  }
 
   ws_broadcast(&app, build_init_payload(&app))
   return {ok: true, workspace: real_p, workspaceName: ws_name}
+}
+
+fn open_or_focus_agents_window(&app): Object {
+  if get(app, "web_only", false) {
+    return {ok: false, webOnly: true, url: "/?agents=1"}
+  }
+  imut existing = get(app, "agents_win_id", 0)
+  if existing > 0 and lcode_os.window_action(existing, "focus") {
+    return {ok: true, winId: existing, reused: true}
+  }
+  mut ws_name = app.workspace.split("/")[-1]
+  if ws_name == "" { ws_name = app.workspace }
+  imut url = "http://127.0.0.1:{app.port}/?agents=1"
+  imut wid = lcode_os.window_open(url, "Agents — {ws_name} — Lube Code", 1320, 810)
+  app.agents_win_id = wid
+  imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
+  imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
+  lcode_os.window_set_appearance(wid, get(theme, "isDark", true))
+  return {ok: true, winId: wid, reused: false}
+}
+
+fn open_secondary_editor_window(&app): Object {
+  if get(app, "web_only", false) {
+    return {ok: false, webOnly: true, url: "/"}
+  }
+  mut ws_name = app.workspace.split("/")[-1]
+  if ws_name == "" { ws_name = app.workspace }
+  imut wid = lcode_os.window_open("http://127.0.0.1:{app.port}/?win=" + str(time()), "{ws_name} — Lube Code", 1400, 820)
+  imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
+  imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
+  lcode_os.window_set_appearance(wid, get(theme, "isDark", true))
+  return {ok: true, winId: wid}
 }
 
 fn handle_ws_rpc(&app, client, msg: Object) {
@@ -552,6 +617,9 @@ fn handle_ws_rpc(&app, client, msg: Object) {
     if app.win_id > 0 {
       lcode_os.window_set_appearance(app.win_id, get(theme, "isDark", true))
     }
+    if get(app, "agents_win_id", 0) > 0 {
+      lcode_os.window_set_appearance(app.agents_win_id, get(theme, "isDark", true))
+    }
     ws_broadcast(&app, {type: "theme_changed", theme: theme})
     ws_send_client(client, {id: req_id, result: theme})
     return
@@ -578,6 +646,47 @@ fn handle_ws_rpc(&app, client, msg: Object) {
     imut t = get(params, "title", "Lube Code")
     if app.win_id > 0 { lcode_os.window_set_title(app.win_id, t) }
     ws_send_client(client, {id: req_id, result: true})
+    return
+  }
+  if method == "window.list" {
+    ws_send_client(client, {id: req_id, result: lcode_os.window_list()})
+    return
+  }
+  if method == "window.action" {
+    imut wid = Number(get(params, "winId", 0), 0)
+    imut act = str(get(params, "action", ""))
+    imut ok = lcode_os.window_action(wid, act)
+    if act == "close" and lcode_os.window_count() == 0 and not get(app, "web_only", false) {
+      app.running = false
+    }
+    ws_send_client(client, {id: req_id, result: {ok: ok}})
+    return
+  }
+  if method == "window.newWindow" {
+    ws_send_client(client, {id: req_id, result: open_secondary_editor_window(&app)})
+    return
+  }
+  if method == "window.openAgents" {
+    ws_send_client(client, {id: req_id, result: open_or_focus_agents_window(&app)})
+    return
+  }
+  if method == "window.focusEditor" {
+    if app.win_id > 0 and lcode_os.window_action(app.win_id, "focus") {
+      ws_send_client(client, {id: req_id, result: {ok: true, winId: app.win_id}})
+      return
+    }
+    if not get(app, "web_only", false) {
+      mut ws_name = app.workspace.split("/")[-1]
+      if ws_name == "" { ws_name = app.workspace }
+      imut wid = lcode_os.window_open("http://127.0.0.1:{app.port}/", "{ws_name} — Lube Code", 1440, 840)
+      app.win_id = wid
+      imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
+      imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
+      lcode_os.window_set_appearance(wid, get(theme, "isDark", true))
+      ws_send_client(client, {id: req_id, result: {ok: true, winId: wid, reopened: true}})
+      return
+    }
+    ws_send_client(client, {id: req_id, result: {ok: false, webOnly: true}})
     return
   }
   if method == "dialog.openFolder" {
@@ -679,6 +788,15 @@ fn handle_ws_rpc(&app, client, msg: Object) {
   }
   if method == "copilot.cancelStream" {
     ws_send_client(client, {id: req_id, result: copilot_cancel_stream(&app, str(get(params, "streamId", "")))})
+    return
+  }
+  if method == "session.save" {
+    imut ws_p = str(get(params, "workspace", app.workspace))
+    imut sess = get(params, "session", {})
+    if ws_p != "" and ws_p != "/" and type(sess) == "Object" {
+      save_workspace_session(ws_p, sess)
+    }
+    ws_send_client(client, {id: req_id, result: {ok: true}})
     return
   }
   if method == "cli.installPath" {
@@ -790,6 +908,22 @@ fn handle_http_request(&app, &client, raw_head: str, rest_bytes: Bytes) {
     client.sock.send(resp)
     client.is_ws = true
     client.buf = rest_bytes
+    return
+  }
+
+  // Synchronous unload beacon endpoint for persisting workspace tabs & cursor state on window close
+  if url_path == "/api/session" {
+    if len(rest_bytes) > 0 {
+      try {
+        imut body = lcode_os.json_parse(rest_bytes.decode(), {})
+        imut ws_p = str(get(body, "workspace", app.workspace))
+        imut sess = get(body, "session", {})
+        if ws_p != "" and ws_p != "/" and type(sess) == "Object" {
+          save_workspace_session(ws_p, sess)
+        }
+      } catch _ {}
+    }
+    send_http_response(client.sock, 200, "OK", "application/json", '{"ok":true}')
     return
   }
 

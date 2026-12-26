@@ -449,6 +449,7 @@
           items[0].textContent = `Ln ${p.hLine}, Col ${p.hCol}${extra}`;
         }
       }
+      if (window.lcodeSchedulePersistSession) window.lcodeSchedulePersistSession(260);
     }
 
     pushUndo() {
@@ -1462,6 +1463,7 @@
         if (this.mmWrap && this.visibleLines.length > (this._mmMaxRows || 120)) {
           this.drawMinimap();
         }
+        if (window.lcodeSchedulePersistSession) window.lcodeSchedulePersistSession(260);
       };
 
       this.scroller.onmousedown = (e) => {
