@@ -1,86 +1,29 @@
 (function () {
-  function wireCopyButtons() {
-    var btns = document.querySelectorAll("[data-copy]");
-    for (var i = 0; i < btns.length; i++) {
-      (function (btn) {
-        if (btn.dataset.wired) return;
-        btn.dataset.wired = "1";
-        btn.addEventListener("click", function () {
-          var targetId = btn.getAttribute("data-copy");
-          var text = "";
-          if (targetId && targetId.charAt(0) === "#") {
-            var el = document.querySelector(targetId);
-            if (el) text = el.textContent || "";
-          } else {
-            var pre = btn.parentElement && btn.parentElement.querySelector("pre");
-            text = pre ? (pre.textContent || "") : targetId;
-          }
-          if (!text || !navigator.clipboard) return;
-          navigator.clipboard.writeText(text.trim()).then(function () {
-            var orig = btn.textContent;
-            btn.textContent = "Copied!";
-            btn.classList.add("copied");
-            setTimeout(function () {
-              btn.textContent = orig;
-              btn.classList.remove("copied");
-            }, 1400);
-          });
-        });
-      })(btns[i]);
-    }
+  var THEME_KEY = "lubecode-theme";
 
-    var pres = document.querySelectorAll(".doc-prose pre, .code-card pre");
-    for (var j = 0; j < pres.length; j++) {
-      var pre = pres[j];
-      if (pre.parentElement && pre.parentElement.classList.contains("pre-wrap")) continue;
-      if (pre.parentElement && pre.parentElement.querySelector("[data-copy]")) continue;
-      var wrap = document.createElement("div");
-      wrap.className = "pre-wrap";
-      pre.parentNode.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "copy-btn";
-      b.textContent = "Copy";
-      b.setAttribute("data-copy", "");
-      wrap.appendChild(b);
+  function resolveInitialTheme() {
+    try {
+      var saved = localStorage.getItem(THEME_KEY);
+      if (saved === "light" || saved === "dark") return saved;
+    } catch (_) {}
+    return "dark";
+  }
+
+  function applyTheme(theme, persist) {
+    var next = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    if (persist) {
+      try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
     }
-    if (document.querySelectorAll("[data-copy]:not([data-wired])").length > 0) {
-      wireCopyButtons();
+    var toggles = document.querySelectorAll("[data-theme-toggle]");
+    var label = next === "light" ? "Switch to dark theme" : "Switch to light theme";
+    for (var i = 0; i < toggles.length; i++) {
+      toggles[i].setAttribute("title", label);
+      toggles[i].setAttribute("aria-label", label);
     }
   }
 
-  function wireNav() {
-    var toggle = document.getElementById("nav-toggle");
-    var links = document.getElementById("nav-links");
-    if (toggle && links && !toggle.dataset.wired) {
-      toggle.dataset.wired = "1";
-      toggle.addEventListener("click", function () {
-        links.classList.toggle("open");
-      });
-    }
-  }
-
-  function wireVideoSpeed() {
-    var btns = document.querySelectorAll("[data-vid-rate]");
-    for (var i = 0; i < btns.length; i++) {
-      (function (btn) {
-        if (btn.dataset.wired) return;
-        btn.dataset.wired = "1";
-        btn.addEventListener("click", function () {
-          var rate = parseFloat(btn.getAttribute("data-vid-rate") || "1");
-          var vids = document.querySelectorAll("video.timelapse-video");
-          for (var k = 0; k < vids.length; k++) {
-            vids[k].playbackRate = rate;
-            if (vids[k].paused) vids[k].play();
-          }
-          var all = document.querySelectorAll("[data-vid-rate]");
-          for (var m = 0; m < all.length; m++) all[m].classList.remove("active");
-          btn.classList.add("active");
-        });
-      })(btns[i]);
-    }
-  }
+  applyTheme(resolveInitialTheme(), false);
 
   function ensureFavicon() {
     if (!document.head) return;
@@ -99,11 +42,90 @@
     }
   }
 
+  function ensureCodeCopyButtons() {
+    var pres = document.querySelectorAll(".doc-prose pre, .code-card pre");
+    for (var j = 0; j < pres.length; j++) {
+      var pre = pres[j];
+      if (pre.parentElement && pre.parentElement.classList.contains("pre-wrap")) continue;
+      if (pre.parentElement && pre.parentElement.querySelector("[data-copy]")) continue;
+      var wrap = document.createElement("div");
+      wrap.className = "pre-wrap";
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "copy-btn";
+      b.textContent = "Copy";
+      b.setAttribute("data-copy", "");
+      wrap.appendChild(b);
+    }
+  }
+
+  document.addEventListener("click", function (e) {
+    var themeBtn = e.target.closest("[data-theme-toggle]");
+    if (themeBtn) {
+      var cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+      applyTheme(cur === "light" ? "dark" : "light", true);
+      return;
+    }
+
+    var navToggle = e.target.closest("#nav-toggle");
+    if (navToggle) {
+      var links = document.getElementById("nav-links");
+      if (links) links.classList.toggle("open");
+      return;
+    }
+
+    var rateBtn = e.target.closest("[data-vid-rate]");
+    if (rateBtn) {
+      var rate = parseFloat(rateBtn.getAttribute("data-vid-rate") || "1");
+      var frame = rateBtn.closest(".ide-frame") || document;
+      var vids = frame.querySelectorAll("video.timelapse-video");
+      for (var k = 0; k < vids.length; k++) {
+        vids[k].playbackRate = rate;
+        if (vids[k].paused) vids[k].play();
+      }
+      var all = frame.querySelectorAll("[data-vid-rate]");
+      for (var m = 0; m < all.length; m++) all[m].classList.remove("active");
+      rateBtn.classList.add("active");
+      return;
+    }
+
+    var copyBtn = e.target.closest("[data-copy]");
+    if (copyBtn) {
+      var targetId = copyBtn.getAttribute("data-copy");
+      var text = "";
+      if (targetId && targetId.charAt(0) === "#") {
+        var el = document.querySelector(targetId);
+        if (el) text = el.textContent || "";
+      } else if (targetId) {
+        text = targetId;
+      } else {
+        var pre = copyBtn.parentElement && copyBtn.parentElement.querySelector("pre");
+        text = pre ? (pre.textContent || "") : "";
+      }
+      if (!text || !navigator.clipboard) return;
+      navigator.clipboard.writeText(text.trim()).then(function () {
+        var orig = copyBtn.textContent;
+        copyBtn.textContent = "Copied!";
+        copyBtn.classList.add("copied");
+        setTimeout(function () {
+          copyBtn.textContent = orig === "Copied!" ? "Copy" : orig;
+          copyBtn.classList.remove("copied");
+        }, 1400);
+      });
+    }
+  });
+
   function init() {
     ensureFavicon();
-    wireCopyButtons();
-    wireNav();
-    wireVideoSpeed();
+    applyTheme(resolveInitialTheme(), false);
+    ensureCodeCopyButtons();
+    var root = document.getElementById("lube");
+    if (root && typeof MutationObserver !== "undefined") {
+      var obs = new MutationObserver(function () { ensureCodeCopyButtons(); });
+      obs.observe(root, { childList: true, subtree: true });
+    }
   }
 
   if (document.readyState === "loading") {

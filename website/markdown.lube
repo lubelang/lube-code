@@ -343,11 +343,14 @@ fn render_markdown_doc(md_text) {
       if lvl >= 1 and lvl <= 4 and lvl < len(tcs) and tcs[lvl] == " " {
         imut htxt = trim(slice(t, lvl + 1, len(t)))
         imut hid = github_slug(htxt)
-        if lvl == 1 { doc_title = strip_backticks(htxt) }
-        if lvl == 2 or lvl == 3 {
-          toc.push({level: lvl, title: strip_backticks(htxt), id: hid})
+        if lvl == 1 {
+          doc_title = strip_backticks(htxt)
+        } else {
+          if lvl == 2 or lvl == 3 {
+            toc.push({level: lvl, title: strip_backticks(htxt), id: hid})
+          }
+          out.push("<h{lvl} id=\"{hid}\">" + format_inline(htxt) + "</h{lvl}>")
         }
-        out.push("<h{lvl} id=\"{hid}\">" + format_inline(htxt) + "</h{lvl}>")
         i += 1
       } else {
         out.push("<p>" + format_inline(t) + "</p>")

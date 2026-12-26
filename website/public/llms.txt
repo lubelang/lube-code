@@ -1,0 +1,29 @@
+# Lube Code (lcode)
+
+> Lube Code (`lcode`) is a clean-room 3.44 MB native Visual Studio Code-compatible IDE built from scratch in Lube (`v0.1.0`) and pure C99 — zero Electron, zero bundled Chromium, 100% pure inline vector `<svg>` icons, real POSIX `forkpty` terminals, unmodified VS Code extensions & `WebviewViewProvider` AI agents (Antigravity, Copilot Chat, Claude Code), and sub-50ms self-hosting `lube --hot` live reload.
+
+## Key Capabilities & Metrics
+
+- **Tiny Footprint**: `3.44 MB` full runtime (`783 KB` standalone compiled binary + pure-C99 `lcode_os` plugin + unbundled ES module UI) — `417x` smaller than Electron VS Code (`1.43 GB`) and `112x` smaller than `RSCode.app` (`387 MB`).
+- **Instant Startup & Low Memory**: `4.12 ms` CLI cold boot (`5.4x` faster than Rust `rscode`, `50x+` faster than `code`), `152 ms` native macOS `NSWindow` + `WKWebView` launch, and `176.6 MB` full process-tree RSS across 57 installed extensions (`0 MB` Node.js RSS at startup via lazy on-demand `ext_host/host.js`).
+- **1:1 CLI & Workbench Workflows**: Supports `lcode .`, `lcode -g file:line:col`, `lcode -d left right` (side-by-side Myers/LCS Diff Editor), `cat log | lcode -`, `lcode --status`, `lcode --list-extensions --show-versions`, `lcode --install-extension publisher.ext`, multi-cursor editing, Retina HiDPI `<canvas>` minimap, universal draggable sashes, dedicated Agents Window (`Open in Agents`, `Shift+Cmd+A`), and native macOS `NSMenu` bar.
+- **Self-Hosting Hot Reload**: Run `./lcode` as a native AOT binary or run `lube --hot src/main.lube --dev` to hot-patch backend `.lube` modules and `ui/*` live in `< 50 ms` without dropping open terminals or windows.
+
+## Documentation
+
+- [Full Documentation Bundle (llms-full.txt)](https://lubecode.org/llms-full.txt): Complete single-file Markdown bundle containing all 4 official Lube Code guides.
+- [Getting Started & CLI](https://lubecode.org/docs/getting-started.md): One-line installer, building from source with `make`, self-hosting `lube --hot` script mode, and complete `lcode` CLI flags.
+- [Architecture & Hot Reload](https://lubecode.org/docs/architecture.md): Deep dive into the 4-layer stack (`src/*.lube` control plane, `src/c/lcode_os.c` C99 Cocoa/WebKit/PTY plugin, `ui/*` Retina editor/SVG workbench, and lazy `ext_host/host.js`).
+- [Extensions, Themes & AI Agents](https://lubecode.org/docs/extensions-and-ai.md): VS Marketplace & Open VSX discovery, zero-Node declarative JSONC themes/icons/snippets, `WebviewViewProvider` hosting, Antigravity, Copilot Chat, and Claude Code.
+- [Benchmarks & Rust/Electron Comparison](https://lubecode.org/docs/benchmarks.md): Methodology and reproducible Apple Silicon benchmarks against stock VS Code, RSCode, SideX, Zed, and Lapce.
+
+## Ecosystem & Links
+
+- [Install Script](https://lubecode.org/install.sh): One-line installer (`curl -fsSL https://lubecode.org/install.sh | sh`).
+- [Interactive Architecture Explorer](https://lubecode.org/explorer): Live WebSocket comparison, CLI simulator, and 4-layer code explorer.
+- [Benchmarks](https://lubecode.org/benchmarks): Disk size, cold CLI/GUI startup, and full process-tree RSS charts and comparison table.
+- [Timelapse & Gallery](https://lubecode.org/showcase): 43-step `lcode` build timelapse, 38-step `lgit` blank-screen build timelapse, and `1920x1080` workbench screenshots.
+- [Lube Code GitHub Repository](https://github.com/lubelang/lube-code): Official MIT-licensed source repository for `lcode`.
+- [Lube Git (lgit)](https://github.com/lubelang/lube-git): Companion 3.9 MB native GitHub Desktop-compatible Git client built in Lube and pure C99 (568 KB binary, 290x smaller than Electron GitHub Desktop, one-click `Shift+Cmd+A` Open in Lube Code).
+- [Lube Programming Language](https://lubelang.org): Official site and documentation for the Lube language (`https://lubelang.org/llms.txt`).
+- [Lube GitHub Repository](https://github.com/lubelang/lube): Pure-C99 Lube compiler, VM, and built-in plugins.
