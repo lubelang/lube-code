@@ -1,0 +1,254 @@
+// menus_commands.lube - Complete 1:1 VS Code Menu Bar & 130+ Command Registry
+fn build_native_menus(): List {
+  return [
+    {
+      title: "Lube Code",
+      items: [
+        {label: "About Lube Code", command: "workbench.action.showAboutDialog"},
+        {label: "Check for Updates...", command: "update.checkForUpdate"},
+        {separator: true},
+        {label: "Settings...", command: "workbench.action.openSettings", key: ",", mods: ["cmd"], accel: "⌘,"},
+        {label: "Open Settings (JSON)", command: "workbench.action.openSettingsJson"},
+        {label: "Extensions", command: "workbench.view.extensions", key: "x", mods: ["cmd", "shift"], accel: "⇧⌘X"},
+        {label: "Keyboard Shortcuts", command: "workbench.action.openGlobalKeybindings", accel: "⌘K ⌘S"},
+        {label: "Configure User Snippets", command: "workbench.action.openSnippets"},
+        {label: "Color Theme...", command: "workbench.action.selectTheme", accel: "⌘K ⌘T"},
+        {label: "File Icon Theme...", command: "workbench.action.selectIconTheme"},
+        {separator: true},
+        {label: "Install 'lcode' Command in PATH", command: "workbench.action.installCommandLine"},
+        {separator: true},
+        {label: "Hide Lube Code", selector: "hide:", key: "h", mods: ["cmd"], accel: "⌘H"},
+        {label: "Hide Others", selector: "hideOtherApplications:", key: "h", mods: ["cmd", "alt"], accel: "⌥⌘H"},
+        {label: "Show All", selector: "unhideAllApplications:"},
+        {separator: true},
+        {label: "Quit Lube Code", command: "workbench.action.quit", key: "q", mods: ["cmd"], accel: "⌘Q"}
+      ]
+    },
+    {
+      title: "File",
+      items: [
+        {label: "New Text File", command: "workbench.action.files.newUntitledFile", key: "n", mods: ["cmd"], accel: "⌘N"},
+        {label: "New File...", command: "explorer.newFile"},
+        {label: "New Folder...", command: "explorer.newFolder"},
+        {label: "New Window", command: "workbench.action.newWindow", key: "n", mods: ["cmd", "shift"], accel: "⇧⌘N"},
+        {separator: true},
+        {label: "Open...", command: "workbench.action.files.openFileFolder", key: "o", mods: ["cmd"], accel: "⌘O"},
+        {label: "Open Folder...", command: "workbench.action.files.openFolder"},
+        {label: "Open Recent...", command: "workbench.action.openRecent", key: "r", mods: ["ctrl"], accel: "⌃R"},
+        {separator: true},
+        {label: "Save", command: "workbench.action.files.save", key: "s", mods: ["cmd"], accel: "⌘S"},
+        {label: "Save As...", command: "workbench.action.files.saveAs", key: "s", mods: ["cmd", "shift"], accel: "⇧⌘S"},
+        {label: "Save All", command: "workbench.action.files.saveAll", key: "s", mods: ["cmd", "alt"], accel: "⌥⌘S"},
+        {separator: true},
+        {label: "Auto Save", command: "workbench.action.toggleAutoSave"},
+        {label: "Revert File", command: "workbench.action.files.revert"},
+        {separator: true},
+        {label: "Close Editor", command: "workbench.action.closeActiveEditor", key: "w", mods: ["cmd"], accel: "⌘W"},
+        {label: "Close All Editors", command: "workbench.action.closeAllEditors", accel: "⌘K ⌘W"},
+        {label: "Close Window", command: "workbench.action.closeWindow", key: "w", mods: ["cmd", "shift"], accel: "⇧⌘W"}
+      ]
+    },
+    {
+      title: "Edit",
+      items: [
+        {label: "Undo", selector: "undo:", command: "undo", key: "z", mods: ["cmd"], accel: "⌘Z"},
+        {label: "Redo", selector: "redo:", command: "redo", key: "z", mods: ["cmd", "shift"], accel: "⇧⌘Z"},
+        {separator: true},
+        {label: "Cut", selector: "cut:", command: "editor.action.clipboardCutAction", key: "x", mods: ["cmd"], accel: "⌘X"},
+        {label: "Copy", selector: "copy:", command: "editor.action.clipboardCopyAction", key: "c", mods: ["cmd"], accel: "⌘C"},
+        {label: "Paste", selector: "paste:", command: "editor.action.clipboardPasteAction", key: "v", mods: ["cmd"], accel: "⌘V"},
+        {separator: true},
+        {label: "Find", command: "actions.find", key: "f", mods: ["cmd"], accel: "⌘F"},
+        {label: "Replace", command: "editor.action.startFindReplaceAction", key: "f", mods: ["cmd", "alt"], accel: "⌥⌘F"},
+        {separator: true},
+        {label: "Find in Files", command: "workbench.action.findInFiles", key: "f", mods: ["cmd", "shift"], accel: "⇧⌘F"},
+        {label: "Replace in Files", command: "workbench.action.replaceInFiles", key: "h", mods: ["cmd", "shift"], accel: "⇧⌘H"},
+        {separator: true},
+        {label: "Toggle Line Comment", command: "editor.action.commentLine", key: "/", mods: ["cmd"], accel: "⌘/"},
+        {label: "Toggle Block Comment", command: "editor.action.blockComment", key: "a", mods: ["alt", "shift"], accel: "⇧⌥A"},
+        {label: "Format Document", command: "editor.action.formatDocument", key: "f", mods: ["alt", "shift"], accel: "⇧⌥F"}
+      ]
+    },
+    {
+      title: "Selection",
+      items: [
+        {label: "Select All", selector: "selectAll:", command: "editor.action.selectAll", key: "a", mods: ["cmd"], accel: "⌘A"},
+        {label: "Expand Selection", command: "editor.action.smartSelect.expand", accel: "⌃⇧⌘→"},
+        {label: "Shrink Selection", command: "editor.action.smartSelect.shrink", accel: "⌃⇧⌘←"},
+        {separator: true},
+        {label: "Copy Line Up", command: "editor.action.copyLinesUpAction", key: "up", mods: ["alt", "shift"], accel: "⇧⌥↑"},
+        {label: "Copy Line Down", command: "editor.action.copyLinesDownAction", key: "down", mods: ["alt", "shift"], accel: "⇧⌥↓"},
+        {label: "Move Line Up", command: "editor.action.moveLinesUpAction", key: "up", mods: ["alt"], accel: "⌥↑"},
+        {label: "Move Line Down", command: "editor.action.moveLinesDownAction", key: "down", mods: ["alt"], accel: "⌥↓"},
+        {label: "Duplicate Selection", command: "editor.action.duplicateSelection"},
+        {separator: true},
+        {label: "Add Cursor Above", command: "editor.action.insertCursorAbove", key: "up", mods: ["cmd", "alt"], accel: "⌥⌘↑"},
+        {label: "Add Cursor Below", command: "editor.action.insertCursorBelow", key: "down", mods: ["cmd", "alt"], accel: "⌥⌘↓"},
+        {label: "Add Cursors to Line Ends", command: "editor.action.insertCursorAtEndOfEachLineSelected", key: "i", mods: ["alt", "shift"], accel: "⇧⌥I"},
+        {label: "Add Next Occurrence", command: "editor.action.addSelectionToNextFindMatch", key: "d", mods: ["cmd"], accel: "⌘D"},
+        {label: "Select All Occurrences", command: "editor.action.selectHighlights", key: "l", mods: ["cmd", "shift"], accel: "⇧⌘L"}
+      ]
+    },
+    {
+      title: "View",
+      items: [
+        {label: "Command Palette...", command: "workbench.action.showCommands", key: "p", mods: ["cmd", "shift"], accel: "⇧⌘P"},
+        {label: "Open View...", command: "workbench.action.openView"},
+        {separator: true},
+        {
+          label: "Appearance",
+          submenu: [
+            {label: "Full Screen", selector: "toggleFullScreen:", command: "workbench.action.toggleFullScreen", key: "f", mods: ["cmd", "ctrl"], accel: "⌃⌘F"},
+            {label: "Zen Mode", command: "workbench.action.toggleZenMode", accel: "⌘K Z"},
+            {separator: true},
+            {label: "Primary Side Bar", command: "workbench.action.toggleSidebarVisibility", key: "b", mods: ["cmd"], accel: "⌘B"},
+            {label: "Secondary Side Bar", command: "workbench.action.toggleAuxiliaryBar", key: "b", mods: ["cmd", "alt"], accel: "⌥⌘B"},
+            {label: "Status Bar", command: "workbench.action.toggleStatusbarVisibility"},
+            {label: "Activity Bar", command: "workbench.action.toggleActivityBarVisibility"},
+            {label: "Panel", command: "workbench.action.togglePanel", key: "j", mods: ["cmd"], accel: "⌘J"},
+            {separator: true},
+            {label: "Minimap", command: "editor.action.toggleMinimap"},
+            {label: "Breadcrumbs", command: "breadcrumbs.toggle"},
+            {label: "Render Whitespace", command: "editor.action.toggleRenderWhitespace"}
+          ]
+        },
+        {
+          label: "Editor Layout",
+          submenu: [
+            {label: "Split Editor Right", command: "workbench.action.splitEditor", key: "\\", mods: ["cmd"], accel: "⌘\\"},
+            {label: "Close Split Editor Group", command: "workbench.action.joinTwoGroups"},
+            {label: "Compare Active File With...", command: "workbench.files.action.compareFileWith"}
+          ]
+        },
+        {separator: true},
+        {label: "Explorer", command: "workbench.view.explorer", key: "e", mods: ["cmd", "shift"], accel: "⇧⌘E"},
+        {label: "Search", command: "workbench.view.search", accel: "⇧⌘F"},
+        {label: "Source Control", command: "workbench.view.scm", key: "g", mods: ["ctrl", "shift"], accel: "⌃⇧G"},
+        {label: "Run and Debug", command: "workbench.view.debug", key: "d", mods: ["cmd", "shift"], accel: "⇧⌘D"},
+        {label: "Extensions", command: "workbench.view.extensions", accel: "⇧⌘X"},
+        {separator: true},
+        {label: "Problems", command: "workbench.actions.view.problems", key: "m", mods: ["cmd", "shift"], accel: "⇧⌘M"},
+        {label: "Output", command: "workbench.action.output.toggleOutput", key: "u", mods: ["cmd", "shift"], accel: "⇧⌘U"},
+        {label: "Debug Console", command: "workbench.debug.action.toggleRepl", key: "y", mods: ["cmd", "shift"], accel: "⇧⌘Y"},
+        {label: "Terminal", command: "workbench.action.terminal.toggleTerminal", key: "`", mods: ["ctrl"], accel: "⌃`"},
+        {separator: true},
+        {label: "Word Wrap", command: "editor.action.toggleWordWrap", key: "z", mods: ["alt"], accel: "⌥Z"},
+        {label: "Open Markdown Preview", command: "markdown.showPreview", key: "v", mods: ["cmd", "shift"], accel: "⇧⌘V"},
+        {label: "Zoom In", command: "workbench.action.zoomIn", key: "=", mods: ["cmd"], accel: "⌘="},
+        {label: "Zoom Out", command: "workbench.action.zoomOut", key: "-", mods: ["cmd"], accel: "⌘-"},
+        {label: "Reset Zoom", command: "workbench.action.zoomReset", key: "0", mods: ["cmd"], accel: "⌘0"}
+      ]
+    },
+    {
+      title: "Go",
+      items: [
+        {label: "Back", command: "workbench.action.navigateBack", key: "-", mods: ["ctrl"], accel: "⌃-"},
+        {label: "Forward", command: "workbench.action.navigateForward", key: "-", mods: ["ctrl", "shift"], accel: "⌃⇧-"},
+        {separator: true},
+        {label: "Next Editor", command: "workbench.action.nextEditor", key: "]", mods: ["cmd", "shift"], accel: "⇧⌘]"},
+        {label: "Previous Editor", command: "workbench.action.previousEditor", key: "[", mods: ["cmd", "shift"], accel: "⇧⌘["},
+        {separator: true},
+        {label: "Go to File...", command: "workbench.action.quickOpen", key: "p", mods: ["cmd"], accel: "⌘P"},
+        {label: "Go to Symbol in Workspace...", command: "workbench.action.showAllSymbols", key: "t", mods: ["cmd"], accel: "⌘T"},
+        {label: "Go to Symbol in Editor...", command: "workbench.action.gotoSymbol", key: "o", mods: ["cmd", "shift"], accel: "⇧⌘O"},
+        {label: "Go to Definition", command: "editor.action.revealDefinition", key: "f12", mods: [], accel: "F12"},
+        {label: "Go to References", command: "editor.action.goToReferences", key: "f12", mods: ["shift"], accel: "⇧F12"},
+        {label: "Go to Line/Column...", command: "workbench.action.gotoLine", key: "g", mods: ["ctrl"], accel: "⌃G"},
+        {label: "Go to Bracket", command: "editor.action.jumpToBracket", key: "\\", mods: ["cmd", "shift"], accel: "⇧⌘\\"},
+        {separator: true},
+        {label: "Next Problem", command: "editor.action.marker.next", key: "f8", mods: [], accel: "F8"},
+        {label: "Previous Problem", command: "editor.action.marker.prev", key: "f8", mods: ["shift"], accel: "⇧F8"}
+      ]
+    },
+    {
+      title: "Run",
+      items: [
+        {label: "Start Debugging", command: "workbench.action.debug.start", key: "f5", mods: [], accel: "F5"},
+        {label: "Run Without Debugging", command: "workbench.action.debug.run", key: "f5", mods: ["ctrl"], accel: "⌃F5"},
+        {label: "Stop Debugging", command: "workbench.action.debug.stop", key: "f5", mods: ["shift"], accel: "⇧F5"},
+        {label: "Restart Debugging", command: "workbench.action.debug.restart", key: "f5", mods: ["cmd", "shift"], accel: "⇧⌘F5"},
+        {separator: true},
+        {label: "Run Active Lube File", command: "lube.runFile"},
+        {label: "Run Lube File with Hot Reload", command: "lube.runFileHot"},
+        {label: "Build Lube Executable", command: "lube.buildFile"},
+        {separator: true},
+        {label: "Step Over", command: "workbench.action.debug.stepOver", key: "f10", mods: [], accel: "F10"},
+        {label: "Step Into", command: "workbench.action.debug.stepInto", key: "f11", mods: [], accel: "F11"},
+        {label: "Step Out", command: "workbench.action.debug.stepOut", key: "f11", mods: ["shift"], accel: "⇧F11"},
+        {label: "Continue", command: "workbench.action.debug.continue"},
+        {separator: true},
+        {label: "Toggle Breakpoint", command: "editor.debug.action.toggleBreakpoint", key: "f9", mods: [], accel: "F9"},
+        {label: "Remove All Breakpoints", command: "workbench.debug.viewlet.action.removeAllBreakpoints"}
+      ]
+    },
+    {
+      title: "Terminal",
+      items: [
+        {label: "New Terminal", command: "workbench.action.terminal.new", key: "`", mods: ["ctrl", "shift"], accel: "⌃⇧`"},
+        {label: "Split Terminal", command: "workbench.action.terminal.split"},
+        {label: "Clear Terminal", command: "workbench.action.terminal.clear"},
+        {label: "Kill Active Terminal", command: "workbench.action.terminal.kill"},
+        {separator: true},
+        {label: "Run Task...", command: "workbench.action.tasks.runTask"},
+        {label: "Run Build Task...", command: "workbench.action.tasks.build", key: "b", mods: ["cmd", "shift"], accel: "⇧⌘B"},
+        {label: "Run Test Task...", command: "workbench.action.tasks.test"}
+      ]
+    },
+    {
+      title: "Help",
+      items: [
+        {label: "Welcome", command: "workbench.action.openWalkthrough"},
+        {label: "Show All Commands", command: "workbench.action.showCommands", accel: "⇧⌘P"},
+        {label: "Keyboard Shortcuts Reference", command: "workbench.action.openGlobalKeybindings"},
+        {label: "Lube Language Documentation", command: "lube.openDocs"},
+        {separator: true},
+        {label: "Process & Runtime Status", command: "workbench.action.openProcessExplorer"},
+        {label: "About Lube Code", command: "workbench.action.showAboutDialog"}
+      ]
+    }
+  ]
+}
+
+fn _collect_menu_commands(menu_title: str, items: List, &out: List) {
+  for it in items {
+    if has(it, "submenu") {
+      _collect_menu_commands("{menu_title}: {it.label}", it.submenu, &out)
+    } else if has(it, "command") {
+      out.push({
+        command: it.command,
+        title: "{menu_title}: {it.label}",
+        category: menu_title,
+        keybinding: get(it, "accel", "")
+      })
+    }
+  }
+}
+
+fn get_all_commands(): List {
+  mut cmds = []
+  for m in build_native_menus() {
+    _collect_menu_commands(m.title, m.items, &cmds)
+  }
+  // Additional VS Code commands not in top-level menu bar
+  imut extras = [
+    {command: "git.stageAll", title: "Git: Stage All Changes", category: "Git", keybinding: ""},
+    {command: "git.unstageAll", title: "Git: Unstage All Changes", category: "Git", keybinding: ""},
+    {command: "git.commit", title: "Git: Commit", category: "Git", keybinding: ""},
+    {command: "git.checkout", title: "Git: Checkout to...", category: "Git", keybinding: ""},
+    {command: "git.refresh", title: "Git: Refresh", category: "Git", keybinding: ""},
+    {command: "editor.action.sortLinesAscending", title: "Sort Lines Ascending", category: "Editor", keybinding: ""},
+    {command: "editor.action.sortLinesDescending", title: "Sort Lines Descending", category: "Editor", keybinding: ""},
+    {command: "editor.action.transformToUppercase", title: "Transform to Uppercase", category: "Editor", keybinding: ""},
+    {command: "editor.action.transformToLowercase", title: "Transform to Lowercase", category: "Editor", keybinding: ""},
+    {command: "editor.action.trimTrailingWhitespace", title: "Trim Trailing Whitespace", category: "Editor", keybinding: ""},
+    {command: "editor.action.deleteLines", title: "Delete Line", category: "Editor", keybinding: "⇧⌘K"},
+    {command: "editor.action.joinLines", title: "Join Lines", category: "Editor", keybinding: "⌃J"},
+    {command: "editor.action.indentLines", title: "Indent Line", category: "Editor", keybinding: "⌘]"},
+    {command: "editor.action.outdentLines", title: "Outdent Line", category: "Editor", keybinding: "⌘["},
+    {command: "workbench.extensions.action.installVSIX", title: "Extensions: Install from VSIX...", category: "Extensions", keybinding: ""},
+    {command: "workbench.action.installCommandLine", title: "Shell Command: Install 'lcode' command in PATH", category: "Shell Command", keybinding: ""},
+    {command: "workbench.action.uninstallCommandLine", title: "Shell Command: Uninstall 'lcode' command from PATH", category: "Shell Command", keybinding: ""},
+    {command: "workbench.action.reloadWindow", title: "Developer: Reload Window", category: "Developer", keybinding: "⌘R"}
+  ]
+  return cmds + extras
+}

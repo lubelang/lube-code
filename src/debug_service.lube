@@ -1,0 +1,133 @@
+// debug_service.lube - Real Interactive `lube --debug` Source-Level Debugger Bridge
+import sys
+import lcode_os
+
+fn debug_get_state(&app): Object {
+  return get(app, "debug_state", {
+    active: false,
+    paused: false,
+    file: "",
+    line: 0,
+    stack: [],
+    locals: [],
+    output: ""
+  })
+}
+
+fn _parse_debug_output(&st: Object, txt: str) {
+  st.output = st.output + txt
+  for raw_ln in txt.split("\n") {
+    imut ln = raw_ln.trim()
+    // Match `at fn_name (file.lube:12)` or `=>#0 fn_name (file.lube:12)`
+    if (ln.starts_with("at ") or ln.starts_with("=>#0 ")) and ".lube:" in ln and ")" in ln {
+      imut lparen = ln.index_of("(")
+      imut rparen = ln.index_of(")")
+      if lparen >= 0 and rparen > lparen {
+        imut inside = ln.slice(lparen + 1, rparen)
+        imut parts = inside.split(":")
+        if len(parts) >= 2 {
+          st.file = parts.slice(0, len(parts) - 1).join(":")
+          st.line = Number(parts[-1], 1)
+          st.paused = true
+        }
+      }
+    }
+    if ln.starts_with("=>#") or ln.starts_with("#") {
+      st.stack.push(ln)
+    } else if " = " in ln and not ln.starts_with("(lube)") {
+      imut eq = ln.index_of(" = ")
+      if eq > 0 {
+        imut vname = ln.slice(0, eq).trim()
+        if not (" " in vname) {
+          st.locals.push({name: vname, value: ln.slice(eq + 3).trim()})
+        }
+      }
+    }
+  }
+}
+
+fn debug_start(&app, file_path: str, breakpoints: List): Object {
+  debug_stop(&app)
+  imut lube_bin = get(app.settings, "lube.path", "/Volumes/1tb_External/dev/lube/lube")
+  imut full = resolve_workspace_path(app.workspace, file_path)
+  imut pty = lcode_os.pty_spawn(lube_bin, ["--debug", full], app.workspace, {}, 120, 30)
+  mut st = {
+    active: true,
+    paused: true,
+    file: file_path,
+    line: 1,
+    stack: ["=>#0 <entry> ({file_path}:1)"],
+    locals: [],
+    output: ""
+  }
+  app.debug_pty = pty
+  for bp in breakpoints {
+    pty.write("b {bp}\n")
+  }
+  if len(breakpoints) > 0 {
+    pty.write("c\nlocals\nbt\n")
+  }
+  app.debug_state = st
+  return st
+}
+
+fn debug_command(&app, cmd: str): Object {
+  if not has(app, "debug_pty") { return debug_get_state(&app) }
+  imut pty = app.debug_pty
+  if not pty.alive() {
+    app.debug_state = {active: false, paused: false, file: "", line: 0, stack: [], locals: [], output: ""}
+    return app.debug_state
+  }
+  app.debug_state.stack = []
+  app.debug_state.locals = []
+  if cmd == "stepOver" { pty.write("n\nlocals\nbt\n") }
+  else if cmd == "stepInto" { pty.write("s\nlocals\nbt\n") }
+  else if cmd == "stepOut" { pty.write("o\nlocals\nbt\n") }
+  else if cmd == "continue" { pty.write("c\nlocals\nbt\n") }
+  return app.debug_state
+}
+
+fn debug_eval_expr(&app, expr: str): Object {
+  if has(app, "debug_pty") and app.debug_pty.alive() {
+    app.debug_pty.write("p {expr}\n")
+    sleep(0.04)
+    imut chunk = app.debug_pty.read(16384)
+    imut out = chunk.decode().replace("(lube)", "").trim()
+    return {ok: true, output: out}
+  }
+  // Standalone live Lube expression evaluation when not in active debug session
+  imut lube_bin = get(app.settings, "lube.path", "/Volumes/1tb_External/dev/lube/lube")
+  imut res = sys.run([lube_bin, "-e", "print({expr})"], {cwd: app.workspace})
+  mut txt = res.stdout.trim()
+  if res.code != 0 { txt = res.stderr.trim() }
+  return {ok: res.code == 0, output: txt}
+}
+
+fn debug_stop(&app): Object {
+  if has(app, "debug_pty") {
+    try {
+      app.debug_pty.write("q\n")
+      app.debug_pty.close()
+    } catch _ {}
+  }
+  app.debug_state = {active: false, paused: false, file: "", line: 0, stack: [], locals: [], output: ""}
+  return app.debug_state
+}
+
+fn poll_debugger(&app): Bool {
+  if not has(app, "debug_pty") { return false }
+  if not get(app.debug_state, "active", false) { return false }
+  imut pty = app.debug_pty
+  imut chunk = pty.read(32768)
+  if len(chunk) > 0 {
+    mut st = app.debug_state
+    _parse_debug_output(&st, chunk.decode())
+    app.debug_state = st
+    return true
+  }
+  if not pty.alive() {
+    app.debug_state = {active: false, paused: false, file: "", line: 0, stack: [], locals: [], output: ""}
+    return true
+  }
+  return false
+}

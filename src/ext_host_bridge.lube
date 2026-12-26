@@ -1,0 +1,302 @@
+// ext_host_bridge.lube - Lazy On-Demand Memory-Tuned Extension Host Bridge
+// Zero Node.js cost during cold startup & pure editing (`0 MB` Node RSS at Start Before Edit);
+// Lazily spawns one shared memory-capped (`--max-old-space-size=256`) Extension Host ONLY when an extension
+// WebviewView, TreeView, WebviewPanel, CustomEditor, StatusBar, Language Provider, or Command is invoked.
+import fs
+import sys
+import lcode_os
+
+fn check_lube_diagnostics(file_path: str, workspace: str = ""): List {
+  if not file_path.ends_with(".lube") { return [] }
+  imut lube_bin = "/Volumes/1tb_External/dev/lube/lube"
+  mut run_cwd = workspace
+  if run_cwd == "" or not fs.exists(run_cwd) { run_cwd = sys.cwd() }
+  imut res = sys.run([lube_bin, "--check", file_path], {cwd: run_cwd})
+  if res.code == 0 { return [] }
+  mut diags = []
+  imut combined = res.stderr + "\n" + res.stdout
+  for line in combined.split("\n") {
+    if ": error:" in line or ": syntax error:" in line {
+      mut sep = ": error:"
+      if ": syntax error:" in line { sep = ": syntax error:" }
+      imut parts = line.split(sep)
+      imut loc = parts[0].split(":")
+      mut ln = 1
+      mut col = 1
+      if len(loc) >= 3 {
+        ln = Number(loc[-2], 1)
+        col = Number(loc[-1], 1)
+      } else if len(loc) >= 2 {
+        ln = Number(loc[-1], 1)
+      }
+      diags.push({
+        file: file_path,
+        line: ln,
+        col: col,
+        severity: "error",
+        source: "lube --check",
+        message: parts[1].trim()
+      })
+    }
+  }
+  return diags
+}
+
+fn resolve_node_bin(): str {
+  imut home = sys.env("HOME", "")
+  imut candidates = [
+    "/opt/homebrew/bin/node",
+    "/usr/local/bin/node",
+    "{home}/.volta/bin/node",
+    "{home}/.local/bin/node",
+    "{home}/.bun/bin/node"
+  ]
+  for c in candidates {
+    if c != "" and not c.starts_with("/.") and fs.exists(c) and not fs.is_dir(c) {
+      return c
+    }
+  }
+  if home != "" and fs.exists("{home}/.nvm/versions/node") {
+    try {
+      imut vers = fs.list_dir("{home}/.nvm/versions/node").sort()
+      if len(vers) > 0 {
+        imut nvm_node = "{home}/.nvm/versions/node/{vers[-1]}/bin/node"
+        if fs.exists(nvm_node) { return nvm_node }
+      }
+    } catch _ {}
+  }
+  return "node"
+}
+
+fn ensure_ext_host(&app) {
+  if has(app, "ext_host_proc") {
+    try {
+      if app.ext_host_proc.poll() < 0 { return }
+    } catch _ {}
+  }
+  imut host_script = "{app.app_dir}/ext_host/host.js"
+  if not fs.exists(host_script) { return }
+  mut spawn_cwd = app.workspace
+  if spawn_cwd == "" or not fs.exists(spawn_cwd) or not fs.is_dir(spawn_cwd) {
+    spawn_cwd = sys.env("HOME", "/tmp")
+  }
+  imut node_bin = resolve_node_bin()
+  try {
+    imut proc = sys.spawn([
+      node_bin,
+      "--max-old-space-size=256",
+      host_script,
+      spawn_cwd,
+      str(app.port)
+    ], {cwd: spawn_cwd})
+    app.ext_host_proc = proc
+    if not has(app, "ext_host_seq") { app.ext_host_seq = 1 }
+    if not has(app, "ext_rpc_waiters") { app.ext_rpc_waiters = {} }
+  } catch err {
+    print("ext_host lazy spawn error ({node_bin}):", err)
+  }
+}
+
+fn activate_startup_ui_extensions(&app) {
+  // Activate lightweight startup extensions that contribute live StatusBar / Diagnostics / UI hooks
+  for ex in get(app, "extensions", []) {
+    imut main_js = get(ex, "main", "")
+    if main_js == "" { continue }
+    imut acts = get(ex, "activationEvents", [])
+    imut is_light_startup = (
+      ex.id == "lube-lang.lube-lang" or
+      ex.source == "lcode" or
+      ex.id == "ritwickdey.LiveServer" or
+      ex.id == "boredgpts.boredgpts"
+    )
+    if is_light_startup or ("*" in acts and ex.source == "lcode") {
+      ext_host_send(&app, "activate", {id: ex.id, dir: ex.dir, main: main_js})
+    }
+  }
+}
+
+fn ext_host_send(&app, method: str, params: Object): Number {
+  ensure_ext_host(&app)
+  imut id = get(app, "ext_host_seq", 1)
+  app.ext_host_seq = id + 1
+  imut line = lcode_os.json_stringify({id: id, method: method, params: params}) + "\n"
+  if has(app, "ext_host_sock") and app.ext_host_sock.is_open() {
+    app.ext_host_sock.send(line)
+  } else {
+    if not has(app, "ext_host_pending") { app.ext_host_pending = str[] }
+    app.ext_host_pending.push(line)
+  }
+  return id
+}
+
+fn ext_host_request(&app, client, ws_req_id: Number, method: str, params: Object) {
+  if not has(app, "ext_rpc_waiters") { app.ext_rpc_waiters = {} }
+  imut ext_id = ext_host_send(&app, method, params)
+  if not has(app, "ext_host_proc") {
+    ws_send_client(client, {id: ws_req_id, result: {ok: false, error: "Extension Host failed to spawn Node.js"}})
+    return
+  }
+  app.ext_rpc_waiters[str(ext_id)] = {client: client, reqId: ws_req_id}
+}
+
+fn find_extension_by_id(&app, ext_id: str): Object {
+  imut low = ext_id.lower()
+  for ex in get(app, "extensions", []) {
+    if ex.id.lower() == low { return ex }
+  }
+  return {valid: false}
+}
+
+fn find_extensions_for_language(&app, lang_id: str): List {
+  mut out = []
+  if lang_id == "" { return out }
+  imut target = "onLanguage:{lang_id}"
+  for ex in get(app, "extensions", []) {
+    if get(ex, "main", "") == "" { continue }
+    for act in get(ex, "activationEvents", []) {
+      if str(act) == target {
+        out.push({id: ex.id, dir: ex.dir, main: ex.main})
+        break
+      }
+    }
+  }
+  return out
+}
+
+fn poll_ext_host(&app): List {
+  mut events = []
+  if not has(app, "ext_host_sock") { return events }
+  if not app.ext_host_sock.is_open() { return events }
+
+  if not has(app, "ext_host_bytes") {
+    app.ext_host_bytes = Bytes(get(app, "ext_host_buf", ""))
+    app.ext_host_buf = ""
+  }
+
+  while true {
+    imut chunk = app.ext_host_sock.receive()
+    if len(chunk) == 0 { break }
+    app.ext_host_bytes = app.ext_host_bytes + chunk
+  }
+
+  if len(app.ext_host_bytes) == 0 { return events }
+
+  mut last_nl = -1
+  mut k = len(app.ext_host_bytes) - 1
+  while k >= 0 {
+    if app.ext_host_bytes[k] == 10 {
+      last_nl = k
+      break
+    }
+    k -= 1
+  }
+  if last_nl < 0 { return events }
+
+  imut ready_chunk = app.ext_host_bytes.slice(0, last_nl).decode()
+  app.ext_host_bytes = app.ext_host_bytes.slice(last_nl + 1)
+
+  for raw_ln in ready_chunk.split("\n") {
+    imut ln = raw_ln.trim()
+    if ln == "" { continue }
+    try {
+      imut msg = lcode_os.json_parse(ln, {})
+      if has(msg, "id") and has(app, "ext_rpc_waiters") {
+        imut wk = str(msg.id)
+        if has(app.ext_rpc_waiters, wk) {
+          imut w = app.ext_rpc_waiters[wk]
+          // Respond directly to waiting WebSocket RPC caller
+          if has(msg, "error") {
+            ws_send_client(w.client, {id: w.reqId, result: {ok: false, error: str(msg.error)}})
+          } else {
+            ws_send_client(w.client, {id: w.reqId, result: get(msg, "result", {ok: true})})
+          }
+        }
+      }
+      if has(msg, "event") {
+        imut ev = str(msg.event)
+        if ev == "ready" {
+          activate_startup_ui_extensions(&app)
+          if has(app, "ext_host_pending") and len(app.ext_host_pending) > 0 {
+            for pline in app.ext_host_pending {
+              app.ext_host_sock.send(pline)
+            }
+            app.ext_host_pending = str[]
+          }
+        } else if ev == "webview_html" {
+          if not has(app, "webview_docs") { app.webview_docs = {} }
+          imut vid = str(get(msg, "viewId", ""))
+          imut gen = get(msg, "gen", 1)
+          app.webview_docs[vid] = {html: str(get(msg, "html", "")), gen: gen}
+          ws_broadcast(&app, {type: "webview_html", viewId: vid, gen: gen})
+        } else if ev == "webview_post_message" {
+          ws_broadcast(&app, {type: "webview_post_message", viewId: get(msg, "viewId", ""), payload: get(msg, "payload", {})})
+        } else if ev == "webview_panel_open" or ev == "webview_panel_title" or ev == "webview_panel_reveal" or ev == "webview_panel_dispose" {
+          ws_broadcast(&app, {
+            type: ev,
+            panelId: get(msg, "panelId", ""),
+            viewType: get(msg, "viewType", ""),
+            title: get(msg, "title", "Webview")
+          })
+        } else if ev == "tree_refresh" or ev == "tree_provider_registered" {
+          ws_broadcast(&app, {type: "tree_refresh", viewId: get(msg, "viewId", "")})
+        } else if ev == "statusbar_item" {
+          ws_broadcast(&app, {
+            type: "statusbar_item",
+            id: get(msg, "id", ""),
+            visible: get(msg, "visible", false),
+            alignment: get(msg, "alignment", "left"),
+            priority: get(msg, "priority", 0),
+            text: get(msg, "text", ""),
+            tooltip: get(msg, "tooltip", ""),
+            command: get(msg, "command", ""),
+            argToken: get(msg, "argToken", "")
+          })
+        } else if ev == "context_key" {
+          ws_broadcast(&app, {type: "context_key", key: get(msg, "key", ""), value: get(msg, "value", false)})
+        } else if ev == "ui_request" {
+          ws_broadcast(&app, {
+            type: "ext_ui_request",
+            reqId: get(msg, "reqId", ""),
+            kind: get(msg, "kind", ""),
+            placeholder: get(msg, "placeholder", ""),
+            value: get(msg, "value", ""),
+            items: get(msg, "items", []),
+            severity: get(msg, "severity", "info"),
+            modal: get(msg, "modal", false),
+            detail: get(msg, "detail", ""),
+            message: get(msg, "message", ""),
+            actions: get(msg, "actions", [])
+          })
+        } else if ev == "terminal_create" {
+          ws_broadcast(&app, {type: "command", command: "workbench.action.terminal.new"})
+        } else if ev == "terminal_send" {
+          // Forward to active PTY if one exists
+          for tid, t in app.terminals {
+            try { t.pty.write(str(get(msg, "text", ""))) } catch _ {}
+            break
+          }
+        } else if ev == "command" {
+          ws_broadcast(&app, {type: "command", command: get(msg, "command", ""), arg: get(msg, "args", [])})
+        } else if ev == "open_external" {
+          imut ext_url = str(get(msg, "url", ""))
+          if ext_url.starts_with("http://") or ext_url.starts_with("https://") {
+            sys.run(["open", ext_url])
+          }
+        } else if ev == "diagnostics" {
+          mut rel_f = str(get(msg, "file", ""))
+          if rel_f.starts_with(app.workspace + "/") {
+            rel_f = rel_f.slice(len(app.workspace) + 1)
+          }
+          ws_broadcast(&app, {type: "diagnostics", file: rel_f, items: get(msg, "items", [])})
+        } else if ev == "notify" {
+          ws_broadcast(&app, {type: "ext_notify", message: get(msg, "message", ""), kind: get(msg, "kind", "info")})
+        } else if ev == "output" {
+          ws_broadcast(&app, {type: "ext_output", channel: get(msg, "channel", "ExtHost"), text: get(msg, "text", "")})
+        } else {
+          events.push(msg)
+        }
+      }
+    } catch _ {}
+  }
+  return events
+}

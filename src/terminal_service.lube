@@ -1,0 +1,64 @@
+// terminal_service.lube - Multi-PTY Integrated Terminal Manager & tasks.json Runner
+import fs
+import sys
+import lcode_os
+
+fn create_terminal_session(&app, cwd: str, cols: Number = 100, rows: Number = 24, title: str = ""): Object {
+  imut shell = sys.env("SHELL", "/bin/zsh")
+  imut tid = "term_" + str(app.next_term_id)
+  app.next_term_id += 1
+  mut eff_cwd = sys.cwd()
+  if cwd != "" { eff_cwd = cwd }
+  imut pty = lcode_os.pty_spawn(shell, ["-l"], eff_cwd, {}, cols, rows)
+  imut sname = shell.split("/")[-1]
+  mut label = sname
+  if title != "" { label = title }
+  app.terminals[tid] = {
+    id: tid,
+    title: label,
+    shell: shell,
+    cwd: eff_cwd,
+    cols: cols,
+    rows: rows,
+    pty: pty,
+    pid: pty.pid()
+  }
+  return {id: tid, title: label, shell: shell, cwd: eff_cwd, pid: pty.pid()}
+}
+
+fn discover_workspace_tasks(root: str): List {
+  mut tasks = []
+  imut tpath = "{root}/.vscode/tasks.json"
+  if fs.exists(tpath) {
+    try {
+      imut parsed = lcode_os.json_parse(read_file(tpath), {})
+      for t in get(parsed, "tasks", []) {
+        tasks.push({
+          label: get(t, "label", "Task"),
+          command: get(t, "command", ""),
+          args: get(t, "args", [])
+        })
+      }
+    } catch _ {}
+  }
+  if fs.exists("{root}/Makefile") {
+    tasks.push({label: "make: Build All", command: "make", args: []})
+    tasks.push({label: "make: Build Standalone lcode", command: "make build", args: []})
+  }
+  return tasks
+}
+
+fn poll_terminals(&app): List {
+  mut events = []
+  for tid in keys(app.terminals) {
+    imut t = app.terminals[tid]
+    imut chunk = t.pty.read(65536)
+    if len(chunk) > 0 {
+      events.push({type: "term_data", id: tid, data: lcode_os.base64_encode(chunk)})
+    } else if not t.pty.alive() {
+      events.push({type: "term_exit", id: tid, code: t.pty.exit_code()})
+      delete(&app.terminals, tid)
+    }
+  }
+  return events
+}

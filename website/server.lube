@@ -1,0 +1,1124 @@
+// ============================================================================
+// lubecode.org — Official Lube Code (`lcode`) Website & Live Docs Server
+// Powered 100% by Lube (`import web.*`) behind Limer on 203.161.47.231
+//
+// Run locally:
+//   /Volumes/1tb_External/dev/lube/lube website/server.lube               (:8951)
+//   /Volumes/1tb_External/dev/lube/lube website/server.lube --smoke-test
+// ============================================================================
+
+import web.*
+import fs
+import "markdown"
+
+mut listen_port = 8951
+mut smoke_test = false
+
+mut ai = 0
+while ai < len(args) {
+  if args[ai] == "--port" and ai + 1 < len(args) {
+    listen_port = int(num(args[ai + 1]))
+    ai += 2
+  } else if args[ai] == "--smoke-test" {
+    smoke_test = true
+    ai += 1
+  } else {
+    ai += 1
+  }
+}
+
+fn find_dir(candidates) {
+  for p in candidates {
+    if fs.exists(p) and fs.is_dir(p) { return p }
+  }
+  return candidates[0]
+}
+
+imut DOCS_DIR   = find_dir(["docs", "../docs"])
+imut PUBLIC_DIR = find_dir(["website/public", "public"])
+
+// ============================================================================
+// 1. Pre-compile & Cache All Official Lube Code Documentation Guides
+// ============================================================================
+imut DOC_GUIDES = [
+  {slug: "getting-started",   badge: "Quickstart", chip: "chip-blue",    short: "Getting Started & CLI",     blurb: "One-line install, building from source in 3 seconds, self-hosting `lube --hot` script mode, and all 1:1 `lcode` CLI flags."},
+  {slug: "architecture",      badge: "Internals",  chip: "chip-emerald", short: "Architecture & Hot Reload", blurb: "Inside the 4-layer stack: Lube control plane, 2,056-line C99 Cocoa/WebKit/PTY plugin, Retina canvas minimap, and stateful `--hot` swap."},
+  {slug: "extensions-and-ai", badge: "Ecosystem",  chip: "chip-violet",  short: "Extensions, Themes & AI",   blurb: "57+ VS Code extensions, Official VS Marketplace + Open VSX, `WebviewViewProvider`, Antigravity, Copilot Chat, and Claude Code."},
+  {slug: "benchmarks",        badge: "Verified",   chip: "chip-amber",   short: "Benchmarks & Rust Compare", blurb: "Empirical Apple Silicon startup, CLI, disk, and per-process RSS measurements vs Electron VS Code, RSCode, SideX, Zed, and Lapce."}
+]
+
+fn load_docs_cache() {
+  mut cache = {}
+  for g in DOC_GUIDES {
+    imut path = DOCS_DIR + "/" + g.slug + ".md"
+    if fs.exists(path) {
+      cache[g.slug] = render_markdown_doc(read_file(path))
+    } else {
+      cache[g.slug] = {html: "<p>Guide not found.</p>", toc: [], title: g.short}
+    }
+  }
+  return cache
+}
+
+imut DOCS_CACHE = load_docs_cache()
+
+// ============================================================================
+// 2. Pure Vector `<svg>` Icons (100% SVG Policy — Zero Emoji, Zero Icon Fonts)
+// ============================================================================
+imut SVG_BOLT = "<svg class=\"pillar-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M13 2L3 14h9l-1 8 10-12h-9l1-8z\"/></svg>"
+imut SVG_LAYERS = "<svg class=\"pillar-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polygon points=\"12 2 2 7 12 12 22 7 12 2\"/><polyline points=\"2 17 12 22 22 17\"/><polyline points=\"2 12 12 17 22 12\"/></svg>"
+imut SVG_PUZZLE = "<svg class=\"pillar-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"3\" width=\"8\" height=\"8\" rx=\"1.5\"/><rect x=\"13\" y=\"3\" width=\"8\" height=\"8\" rx=\"1.5\"/><rect x=\"3\" y=\"13\" width=\"8\" height=\"8\" rx=\"1.5\"/><rect x=\"13\" y=\"13\" width=\"8\" height=\"8\" rx=\"1.5\"/></svg>"
+imut SVG_TERMINAL = "<svg class=\"pillar-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"4 17 10 11 4 5\"/><line x1=\"12\" y1=\"19\" x2=\"20\" y2=\"19\"/></svg>"
+imut SVG_REFRESH = "<svg class=\"pillar-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 12a9 9 0 1 1-2.64-6.36\"/><polyline points=\"21 3 21 9 15 9\"/></svg>"
+imut SVG_CPU = "<svg class=\"pillar-ico\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"2\"/><rect x=\"9\" y=\"9\" width=\"6\" height=\"6\"/><line x1=\"9\" y1=\"1\" x2=\"9\" y2=\"4\"/><line x1=\"15\" y1=\"1\" x2=\"15\" y2=\"4\"/><line x1=\"9\" y1=\"20\" x2=\"9\" y2=\"23\"/><line x1=\"15\" y1=\"20\" x2=\"15\" y2=\"23\"/><line x1=\"20\" y1=\"9\" x2=\"23\" y2=\"9\"/><line x1=\"20\" y1=\"14\" x2=\"23\" y2=\"14\"/><line x1=\"1\" y1=\"9\" x2=\"4\" y2=\"9\"/><line x1=\"1\" y1=\"14\" x2=\"4\" y2=\"14\"/></svg>"
+
+// ============================================================================
+// 3. Showcase Gallery Items (Real 1920x1080 Captures from `lcode`)
+// ============================================================================
+imut SHOWCASE_SHOTS = [
+  {
+    title: "Antigravity + Live Streaming Copilot Agent + Sharp Retina Minimap",
+    tag: "AI Agents · Dual Sidebars · 2x HiDPI Canvas",
+    chip: "chip-blue",
+    img: "/assets/shots/hero-antigravity-copilot.png",
+    cmd: "./lcode src/copilot_service.lube",
+    desc: "Google Antigravity panel docked on the Primary Side Bar, Lube syntax-highlighted `copilot_service.lube` with physical-pixel Retina minimap in the center, and GitHub Copilot Agent streaming live token explanations on the Secondary Side Bar."
+  },
+  {
+    title: "Authentic Claude Code Built-in Webview (`WebviewViewProvider`)",
+    tag: "ext_host/host.js · Real Extension Webview",
+    chip: "chip-amber",
+    img: "/assets/shots/claude-code-webview.png",
+    cmd: "./lcode --hot",
+    desc: "Unmodified `anthropic.claude-code` activated in `host.js` over non-blocking TCP JSON-RPC, rendering its real built-in Clawd webview UI, Remote Control pill, and Opus model selector inside `lcode`."
+  },
+  {
+    title: "Official VS Marketplace + 57 Installed Extensions",
+    tag: "src/extensions.lube · 13.1 ms Cached Scan",
+    chip: "chip-violet",
+    img: "/assets/shots/marketplace-extensions.png",
+    cmd: "./lcode --list-extensions --show-versions",
+    desc: "Queries Microsoft's Visual Studio Marketplace API with Open VSX fallback, renders real extension publisher badges and ratings, splits Markdown live preview beside `.lube` code, and runs `lcode --status` in an integrated `zsh` PTY."
+  },
+  {
+    title: "1:1 Fresh VS Code Explorer, Git Gutter & Multi-Session PTYs",
+    tag: "src/c/lcode_os.c · POSIX forkpty + Pure SVG",
+    chip: "chip-emerald",
+    img: "/assets/shots/explorer-terminal.png",
+    cmd: "./lcode .",
+    desc: "Pixel-accurate Dark Modern workbench with pure `<svg>` file-type icons, Git status decorations (`M`/`U`), Outline & Timeline accordion sashes, and multi-session `xterm-256color` terminals."
+  },
+  {
+    title: "Solarized Dark Split Editor (`main.lube` + `lcode_os.c`)",
+    tag: "src/themes.lube · Live Hot-Reload #21",
+    chip: "chip-cyan",
+    img: "/assets/shots/theme-solarized-dark.png",
+    cmd: "Cmd+K Cmd+T -> Solarized Dark",
+    desc: "Side-by-side resizable editor groups inspecting Lube orchestration (`src/main.lube`) beside the zero-dependency C99 OS plugin (`src/c/lcode_os.c`) with live hot-reload status badge `#21`."
+  },
+  {
+    title: "Light Modern High-Clarity Theme & Outline Symbols",
+    tag: "10 Built-in Themes + Extension JSONC Themes",
+    chip: "chip-blue",
+    img: "/assets/shots/theme-light-modern.png",
+    cmd: "Cmd+K Cmd+T -> Light Modern",
+    desc: "Instant zero-flicker theme switching across editor tokens, minimap palette, breadcrumbs, pure-SVG icons, and C99 symbol outline (`sbuf_init`, `sbuf_append`)."
+  }
+]
+
+// ============================================================================
+// 4. Layout Chrome: Navigation, Code Window & Footer
+// ============================================================================
+fn active_cls(cond, base) {
+  if cond { return base + " active" }
+  return base
+}
+
+fn site_nav(active_section) {
+  return header({class: "site-header"},
+    div({class: "nav-inner"},
+      a({class: "brand", href: "/"},
+        img({class: "brand-mark", src: "/assets/lubecode.png", alt: "Lube Code icon"}),
+        span("Lube Code"),
+        span({class: "version-pill"}, "lcode v0.1")
+      ),
+      button({id: "nav-toggle", class: "nav-toggle", type: "button"}, "Menu"),
+      nav({id: "nav-links", class: "nav-links"},
+        a({class: active_cls(active_section == "home", "nav-link"), href: "/"}, "Overview"),
+        a({class: "nav-link", href: "/#explorer"}, "Live Explorer"),
+        a({class: active_cls(active_section == "showcase", "nav-link"), href: "/showcase"}, "Timelapse & Gallery"),
+        a({class: active_cls(active_section == "benchmarks", "nav-link"), href: "/benchmarks"}, "Benchmarks"),
+        a({class: active_cls(active_section == "docs", "nav-link"), href: "/docs/getting-started"}, "Docs"),
+        a({class: "nav-link", href: "https://lubelang.org"}, "Lube Language"),
+        a({class: "nav-cta", href: "/docs/getting-started"}, "Get lcode")
+      )
+    )
+  )
+}
+
+fn site_footer() {
+  return footer({class: "site-footer"},
+    div({class: "container footer-inner"},
+      div(
+        strong("Lube Code (lcode)"),
+        span(" · 3.32 MB Full Runtime · Pure C99 + Lube · "),
+        span("This site is written in "),
+        code(".lube"),
+        span(" and served live by Lube's "),
+        code("web"),
+        span(" plugin.")
+      ),
+      div({class: "footer-links"},
+        a({href: "/docs/getting-started"}, "CLI & Quickstart"),
+        a({href: "/docs/architecture"}, "Architecture"),
+        a({href: "/docs/extensions-and-ai"}, "Extensions & AI"),
+        a({href: "/docs/benchmarks"}, "Benchmarks"),
+        a({href: "/install.sh"}, "install.sh"),
+        a({href: "https://lubelang.org"}, "lubelang.org"),
+        a({href: "https://github.com/lubelang/lube"}, "Lube GitHub")
+      )
+    )
+  )
+}
+
+fn code_window(title_txt, code_src, lang) {
+  return div({class: "code-card"},
+    div({class: "code-card-head"},
+      div({class: "win-dots"},
+        span({class: "win-dot r"}),
+        span({class: "win-dot y"}),
+        span({class: "win-dot g"})
+      ),
+      span({class: "code-title"}, title_txt)
+    ),
+    raw("<pre><code>" + highlight_code(code_src, lang) + "</code></pre>")
+  )
+}
+
+// ============================================================================
+// 5. Live Server-Driven WebSocket Interactive Workbench Explorer (`component`)
+// ============================================================================
+fn render_workbench_lab(tab, ed_key, cli_key, layer_key, theme_key, h) {
+  mut left_pane = div()
+  mut right_pane = div()
+
+  if tab == "compare" {
+    mut ed = {
+      name: "VS Code (Stock Electron)",
+      disk: "1,433.7 MB",
+      ratio: "431.4x larger than lcode (`3.32 MB`)",
+      cli: "460.4 ms (`code --list-extensions`) vs 17.5 ms (`26.3x` faster in lcode)",
+      ram: "2,295.3 MB across 60 Electron processes vs 257.6 MB across 5 processes in lcode",
+      exts: "100% VS Code Extensions & Webviews (both run unmodified Node extensions)",
+      hot: "Full Electron rebuild & reload required vs sub-50ms stateful `lube --hot`",
+      code: "// Stock VS Code spawns ~60 Chromium/V8 helper processes (~2.3 GB RSS)
+// Lube Code replaces Electron with 2,056 lines of C99 + OS WebKit:
+//   lcode (Lube VM + lcode_os.dylib)   100.92 MB
+//   com.apple.WebKit.WebContent         50.59 MB
+//   node ext_host/host.js (57 exts)     44.00 MB
+//   com.apple.WebKit.GPU                41.72 MB
+//   com.apple.WebKit.Networking         20.31 MB
+//   --------------------------------------------
+//   TOTAL (all 57 extensions active):  257.55 MB"
+    }
+    if ed_key == "rscode" {
+      ed = {
+        name: "RSCode / VSRustium (Rust + GPUI)",
+        disk: "~24.0 MB",
+        ratio: "7.2x larger than lcode (`3.32 MB` full runtime / `767 KB` binary)",
+        cli: "Compiled Rust binary vs `13.5 ms` lcode CLI",
+        ram: "~150-220 MiB (RSCode) vs 257.6 MB (lcode with 57 extensions + WebKit)",
+        exts: "Both run unmodified VS Code extensions (RSCode on Bun/Node, lcode on Node)",
+        hot: "Rust/Cargo incremental recompile & restart vs live zero-rebuild `lube --hot`",
+        code: "// RSCode rewrites the workbench in Rust + GPUI (~24 MB binary).
+// Lube Code keeps OS WebKit HTML/CSS/SVG (native iframe Webviews!)
+// while developing as a live self-modifying script:
+//
+//   $ lube --hot src/main.lube      # edit IDE live in <50ms, 0 compile wait
+//   $ lube --build --native --fast  # compile .lube to machine code (0.7x Rust)"
+      }
+    } else if ed_key == "sidex" {
+      ed = {
+        name: "SideX (Rust Tauri v2 + Code-OSS)",
+        disk: "~31.0 MB",
+        ratio: "9.3x larger than lcode (`3.32 MB` total with zero Monaco bundle)",
+        cli: "~200-500 ms window init (lcode opens native NSWindow in `151.9 ms`)",
+        ram: "~50-90 MB empty shell / ~250-400 MB once Node extension sidecar boots",
+        exts: "Both use OS WebView + Node sidecar so VS Code Webviews render natively",
+        hot: "Tauri Rust rebuild + Code-OSS TS bundler vs zero-bundler ES modules + `lube --hot`",
+        code: "// SideX wraps upstream Microsoft Code-OSS (Monaco) inside Tauri v2 (~31 MB).
+// Lube Code is a 100% clean-room implementation (~16.4k LoC total):
+//   - Zero TypeScript / Webpack / Vite build step
+//   - 767 KB standalone executable (`./lcode`)
+//   - 100% pure inline <svg> icon engine (zero codicon.ttf font)"
+      }
+    } else if ed_key == "zed" {
+      ed = {
+        name: "Zed (Rust + Custom GPUI)",
+        disk: "~75.0 MB (50-100 MB)",
+        ratio: "22.6x larger on disk than lcode (`3.32 MB`)",
+        cli: "Sub-second GPU window (lcode opens NSWindow in `151.9 ms`, ready in `332 ms`)",
+        ram: "~150-300 MB baseline (~258 MB in lcode with 57 VS Code extensions)",
+        exts: "Zed uses custom WASM plugins ONLY — cannot run VS Code Webview UIs (Antigravity/Claude/Copilot)",
+        hot: "Heavy multi-minute Cargo build vs instant script execution (`lube src/main.lube`)",
+        code: "// Zed's custom GPU UI cannot mount HTML/DOM VS Code WebviewViews.
+// Because lcode uses native macOS WKWebView + ext_host/host.js:
+//   - Google Antigravity (`google.google-antigravity`) runs its real webview
+//   - Claude Code (`anthropic.claude-code`) renders its real Clawd UI
+//   - GitHub Copilot Chat streams live Agent responses"
+      }
+    } else if ed_key == "lapce" {
+      ed = {
+        name: "Lapce (Rust + Floem wgpu/tiny-skia)",
+        disk: "~35.0 MB (20-50 MB)",
+        ratio: "10.5x larger on disk than lcode (`3.32 MB`)",
+        cli: "< 500 ms native launch (lcode: `151.9 ms` window / `13.5 ms` CLI)",
+        ram: "~50-150 MB idle (WASI only) vs 257.6 MB in lcode with Node + 57 VS Code extensions",
+        exts: "Lapce supports WASI plugins + LSP only — zero VS Code `.vsix` JS/Webview compatibility",
+        hot: "Rust compile-link cycle vs live function hot-patching in `.lube`",
+        code: "// Declarative VS Code extensions (themes, icons, snippets, keybindings)
+// ALSO run in lcode with ZERO Node.js via src/themes.lube & src/extensions.lube!
+// Node (`ext_host/host.js`, 44 MB) is only needed for imperative JS extensions."
+      }
+    }
+
+    left_pane = div({class: "lab-controls"},
+      div({class: "lab-field"},
+        label("Select Editor to Compare Against Lube Code (lcode)"),
+        div({class: "lab-btn-row"},
+          button({type: "button", class: active_cls(ed_key == "vscode", "mini-btn"), onclick: h.ed_vscode}, "VS Code (Electron)"),
+          button({type: "button", class: active_cls(ed_key == "rscode", "mini-btn"), onclick: h.ed_rscode}, "RSCode (Rust)"),
+          button({type: "button", class: active_cls(ed_key == "sidex",  "mini-btn"), onclick: h.ed_sidex},  "SideX (Tauri)"),
+          button({type: "button", class: active_cls(ed_key == "zed",    "mini-btn"), onclick: h.ed_zed},    "Zed (Rust)"),
+          button({type: "button", class: active_cls(ed_key == "lapce",  "mini-btn"), onclick: h.ed_lapce},  "Lapce (Rust)")
+        )
+      ),
+      div({class: "lab-output-box"},
+        div("Comparing: {ed.name}"),
+        div({class: "lab-result-hi"}, "Bundle Size: {ed.disk}  ->  {ed.ratio}"),
+        div("Startup: {ed.cli}"),
+        div("Memory:  {ed.ram}"),
+        div("Plugins: {ed.exts}"),
+        div("Dev DX:  {ed.hot}")
+      )
+    )
+    right_pane = code_window("architectural_delta.lube", ed.code, "lube")
+  } else if tab == "cli" {
+    mut cmd_line = "$ lcode --status"
+    mut cmd_out = "Version:          Lube Code 1.96.0 (lube-c99-native-1960)\nOS Version:       macos arm64 (Apple Silicon)\nBinary Footprint: 767.1 KB standalone (3.32 MB total runtime)\nNative Window:    151.90 ms open / 332.44 ms VM ready-to-edit\nExtensions:       57 loaded (VS Marketplace + Open VSX)\nMemory (RSS):     257.55 MB total across 5 processes\nHot Reloads:      43 applied (0 window restarts)"
+    mut cli_src = "// src/cli.lube — 13.5 ms native CLI dispatcher
+if CLI_OPTS.mode == \"status\" \{
+  print_cli_status()
+  exit(0)
+\}
+if CLI_OPTS.mode == \"list-extensions\" \{
+  list_installed_extensions(CLI_OPTS.show_versions)
+  exit(0)
+\}"
+
+    if cli_key == "exts" {
+      cmd_line = "$ time lcode --list-extensions --show-versions | head -n 8"
+      cmd_out = "anthropic.claude-code@2.1.19\nboredgpts.bored-gpts@1.0.4\nGitHub.copilot-chat@0.71.0\ngithub.vscode-github-actions@0.28.0\ngoogle.google-antigravity@1.14.0\nlube-lang.lube-vscode@0.1.0\nmoonshot-ai.kimi-code@0.4.2\nms-python.python@2026.2.0\n...\n57 extensions listed in 13.13 ms (26.3x faster than `code`)"
+      cli_src = "// src/extensions.lube — mtime_ms-validated C99 JSON manifest cache
+fn scan_all_extension_roots(): List \{
+  imut roots = [vscode_ext_dir(), antigravity_ext_dir(), copilot_app_dir(), lcode_ext_dir()]
+  return load_cached_or_scan(roots, \"/tmp/lcode_ext_scan_cache_v2.json\")
+\}"
+    } else if cli_key == "hot" {
+      cmd_line = "$ lube --hot src/main.lube --dev"
+      cmd_out = "[lcode] Native NSWindow + WKWebView opened in 151.9 ms\n[lcode] Ready to edit src/main.lube in 332.4 ms\n[lube --hot] Watching 13 .lube modules + ui/* for live changes...\n[lube --hot] Hot-swapped src/server.lube + src/copilot_service.lube in 11.4 ms (PTYs & window preserved)"
+      cli_src = "// Run the entire VS Code IDE directly as a live self-modifying script!
+// Edit src/menus_commands.lube or src/server.lube INSIDE lcode, press Cmd+S,
+// and watch lcode hot-patch its own running brain without restarting:
+while APP.running \{
+  step_server(&APP)
+  poll_hot_reload(&APP)
+\}"
+    } else if cli_key == "diff" {
+      cmd_line = "$ lcode -d src/server.lube src/ext_host_bridge.lube"
+      cmd_out = "[lcode] Opening Side-by-Side LCS Diff Editor...\n[lcode] Computed line-level Myers/LCS diff + inline character highlights\n[lcode] Draggable center .diff-sash active (double-click to reset 50/50)"
+      cli_src = "// CLI 1:1 compatibility flags supported out of the box:
+//   lcode -d left.lube right.lube       (Side-by-side Diff Editor)
+//   lcode -g src/main.lube:68:5         (Jump to exact line & column)
+//   cat build.log | lcode -             (Pipe stdin into untitled buffer)
+//   lcode --install-extension publisher.ext"
+    }
+
+    left_pane = div({class: "lab-controls"},
+      div({class: "lab-field"},
+        label("Try 1:1 `lcode` CLI Commands (13.5 ms Cold Boot)"),
+        div({class: "lab-btn-row"},
+          button({type: "button", class: active_cls(cli_key == "status", "mini-btn"), onclick: h.cli_status}, "lcode --status"),
+          button({type: "button", class: active_cls(cli_key == "exts",   "mini-btn"), onclick: h.cli_exts},   "lcode --list-extensions"),
+          button({type: "button", class: active_cls(cli_key == "hot",    "mini-btn"), onclick: h.cli_hot},    "lube --hot (Script Mode)"),
+          button({type: "button", class: active_cls(cli_key == "diff",   "mini-btn"), onclick: h.cli_diff},   "lcode -d (Diff Editor)")
+        )
+      ),
+      div({class: "lab-output-box"},
+        div({class: "lab-result-hi"}, cmd_line),
+        raw("<pre>" + esc_html(cmd_out) + "</pre>")
+      )
+    )
+    right_pane = code_window("src/cli.lube (running on Lube VM)", cli_src, "lube")
+  } else if tab == "layers" {
+    mut layer_title = "Layer 1: Lube Control Plane (`src/*.lube` · ~4,350 LoC)"
+    mut layer_summary = "13 hot-reloadable `.lube` modules orchestrate HTTP/WebSocket routes, CLI flags, 57-extension discovery, VS Marketplace search, Git SCM status/stage/commit, Copilot streaming, `lube --debug` sessions, and TCP Extension Host framing."
+    mut layer_file = "src/server.lube"
+    mut layer_lang = "lube"
+    mut layer_code = "// src/server.lube — Non-blocking frame tick (hot-swappable live!)
+fn step_server(app: &Object) \{
+  lcode_os.window_pump(1)
+  poll_http_and_ws_clients(app)
+  poll_pty_streams(app)
+  poll_copilot_streams(app)
+  poll_ext_host(app)
+\}"
+
+    if layer_key == "c99" {
+      layer_title = "Layer 2: Zero-Dependency C99 OS Plugin (`src/c/lcode_os.c` · 2,056 LoC)"
+      layer_summary = "Compiles in < 1 second with `cc -O2 -std=c99`. Bridges native macOS `NSWindow` + `WKWebView`, `NSMenu`, native file dialogs, real POSIX `forkpty` pseudo-terminals (`TIOCSWINSZ`), fast C99 JSON/JSONC parsing, and SHA-1 WebSockets."
+      layer_file = "src/c/lcode_os.c"
+      layer_lang = "c"
+      layer_code = "/* src/c/lcode_os.c — Zero Electron, pure C99 + AppKit/WebKit/POSIX */
+static LubeValue fn_pty_spawn(LubeVM *vm, int argc, LubeValue *argv) \{
+    struct winsize ws = \{ .ws_row = rows, .ws_col = cols \};
+    int master_fd = -1;
+    pid_t pid = forkpty(&master_fd, NULL, NULL, &ws);
+    if (pid == 0) \{
+        setenv(\"TERM\", \"xterm-256color\", 1);
+        execl(shell, shell, \"-l\", (char *)NULL);
+    \}
+    fcntl(master_fd, F_SETFL, O_NONBLOCK);
+    return make_pty_handle(vm, pid, master_fd);
+\}"
+    } else if layer_key == "ui" {
+      layer_title = "Layer 3: Pure-SVG Workbench & Retina Editor (`ui/*` · 7,807 LoC)"
+      layer_summary = "Unbundled ES modules with zero Webpack/Vite step. Implements virtualized multi-cursor editing, physical-pixel `devicePixelRatio` `<canvas>` minimap, VT100 TrueColor terminal canvas, universal `6px` sashes, and 100% inline `<svg>` icons."
+      layer_file = "ui/editor.js"
+      layer_lang = "js"
+      layer_code = "// ui/editor.js — Crisp physical-pixel Retina HiDPI minimap
+const dpr = window.devicePixelRatio || 1;
+canvas.width  = Math.floor(rect.width * dpr);
+canvas.height = Math.floor(rect.height * dpr);
+ctx.imageSmoothingEnabled = false;
+// Renders integer-aligned micro-glyphs at 6 physical px pitch on 2x Retina"
+    } else if layer_key == "host" {
+      layer_title = "Layer 4: `vscode.*` Node Extension Host (`ext_host/host.js` · 2,182 LoC)"
+      layer_summary = "Isolated `44 MB` Node sidecar implementing `vscode.commands`, `vscode.window.registerWebviewViewProvider`, `TreeDataProvider`, `workspace`, and `languages` so unmodified `.vsix` extensions like Antigravity and Claude Code run natively."
+      layer_file = "ext_host/host.js"
+      layer_lang = "js"
+      layer_code = "// ext_host/host.js — Real WebviewViewProvider bridge over TCP JSON-RPC
+registerWebviewViewProvider(viewId, provider, options) \{
+  webviewProviders.set(viewId, \{ provider, options \});
+  sendRpc(\"webviewProviderRegistered\", \{
+    viewId,
+    retainContextWhenHidden: !!(options && options.webviewOptions)
+  \});
+\}"
+    }
+
+    left_pane = div({class: "lab-controls"},
+      div({class: "lab-field"},
+        label("Inspect Lube Code's 4 Clean-Room Layers (~16,400 LoC Total)"),
+        div({class: "lab-btn-row"},
+          button({type: "button", class: active_cls(layer_key == "lube", "mini-btn"), onclick: h.lay_lube}, "1. Lube Backend"),
+          button({type: "button", class: active_cls(layer_key == "c99",  "mini-btn"), onclick: h.lay_c99},  "2. Pure C99 OS"),
+          button({type: "button", class: active_cls(layer_key == "ui",   "mini-btn"), onclick: h.lay_ui},   "3. Pure-SVG UI"),
+          button({type: "button", class: active_cls(layer_key == "host", "mini-btn"), onclick: h.lay_host}, "4. vscode.* Host")
+        )
+      ),
+      div({class: "lab-output-box"},
+        div({class: "lab-result-hi"}, layer_title),
+        div(layer_summary)
+      )
+    )
+    right_pane = code_window(layer_file, layer_code, layer_lang)
+  } else {
+    mut shot_src = "/assets/shots/hero-antigravity-copilot.png"
+    mut shot_cap = "Dark Modern — Google Antigravity + `copilot_service.lube` + Live Copilot Agent"
+    if theme_key == "claude" {
+      shot_src = "/assets/shots/claude-code-webview.png"
+      shot_cap = "Dark Modern — Built-in Claude Code Webview (`anthropic.claude-code`)"
+    } else if theme_key == "solarized" {
+      shot_src = "/assets/shots/theme-solarized-dark.png"
+      shot_cap = "Solarized Dark — Split `main.lube` + `lcode_os.c` (`Lube Hot #21`)"
+    } else if theme_key == "light" {
+      shot_src = "/assets/shots/theme-light-modern.png"
+      shot_cap = "Light Modern — High-Contrast Daylight Workbench & Symbol Outline"
+    }
+
+    left_pane = div({class: "lab-controls"},
+      div({class: "lab-field"},
+        label("Switch Live `1920x1080` Workbench Captures"),
+        div({class: "lab-btn-row"},
+          button({type: "button", class: active_cls(theme_key == "dark",      "mini-btn"), onclick: h.th_dark},      "Dark Modern + AI"),
+          button({type: "button", class: active_cls(theme_key == "claude",    "mini-btn"), onclick: h.th_claude},    "Claude Code Webview"),
+          button({type: "button", class: active_cls(theme_key == "solarized", "mini-btn"), onclick: h.th_solarized}, "Solarized Dark"),
+          button({type: "button", class: active_cls(theme_key == "light",     "mini-btn"), onclick: h.th_light},     "Light Modern")
+        )
+      ),
+      div({class: "lab-output-box"},
+        div({class: "lab-result-hi"}, shot_cap),
+        div("10 built-in themes + automatic JSONC theme loading from `~/.vscode/extensions` with zero Node.js required.")
+      )
+    )
+    right_pane = div(
+      img({class: "lab-preview-shot", src: shot_src, alt: shot_cap})
+    )
+  }
+
+  return div({class: "lab-shell"},
+    div({class: "lab-topbar"},
+      div({class: "lab-tabs"},
+        button({type: "button", class: active_cls(tab == "compare", "lab-tab"), onclick: h.tab_compare}, "vs Electron & Rust"),
+        button({type: "button", class: active_cls(tab == "cli",     "lab-tab"), onclick: h.tab_cli},     "13ms CLI Simulator"),
+        button({type: "button", class: active_cls(tab == "layers",  "lab-tab"), onclick: h.tab_layers},  "4-Layer Architecture"),
+        button({type: "button", class: active_cls(tab == "themes",  "lab-tab"), onclick: h.tab_themes},  "Live Theme Captures")
+      ),
+      span({class: "live-badge"},
+        span({class: "live-dot"}),
+        span("LIVE · Executed in Lube over WebSocket")
+      )
+    ),
+    div({class: "lab-body"},
+      div({class: "lab-pane"}, left_pane),
+      div({class: "lab-pane"}, right_pane)
+    )
+  )
+}
+
+fn WorkbenchLab() component {
+  mut tab = "compare"
+  mut ed_key = "vscode"
+  mut cli_key = "status"
+  mut layer_key = "lube"
+  mut theme_key = "dark"
+
+  fn tab_compare() { tab = "compare" }
+  fn tab_cli()     { tab = "cli" }
+  fn tab_layers()  { tab = "layers" }
+  fn tab_themes()  { tab = "themes" }
+
+  fn ed_vscode() { ed_key = "vscode" }
+  fn ed_rscode() { ed_key = "rscode" }
+  fn ed_sidex()  { ed_key = "sidex" }
+  fn ed_zed()    { ed_key = "zed" }
+  fn ed_lapce()  { ed_key = "lapce" }
+
+  fn cli_status() { cli_key = "status" }
+  fn cli_exts()   { cli_key = "exts" }
+  fn cli_hot()    { cli_key = "hot" }
+  fn cli_diff()   { cli_key = "diff" }
+
+  fn lay_lube() { layer_key = "lube" }
+  fn lay_c99()  { layer_key = "c99" }
+  fn lay_ui()   { layer_key = "ui" }
+  fn lay_host() { layer_key = "host" }
+
+  fn th_dark()      { theme_key = "dark" }
+  fn th_claude()    { theme_key = "claude" }
+  fn th_solarized() { theme_key = "solarized" }
+  fn th_light()     { theme_key = "light" }
+
+  return render_workbench_lab(tab, ed_key, cli_key, layer_key, theme_key, {
+    tab_compare: tab_compare, tab_cli: tab_cli, tab_layers: tab_layers, tab_themes: tab_themes,
+    ed_vscode: ed_vscode, ed_rscode: ed_rscode, ed_sidex: ed_sidex, ed_zed: ed_zed, ed_lapce: ed_lapce,
+    cli_status: cli_status, cli_exts: cli_exts, cli_hot: cli_hot, cli_diff: cli_diff,
+    lay_lube: lay_lube, lay_c99: lay_c99, lay_ui: lay_ui, lay_host: lay_host,
+    th_dark: th_dark, th_claude: th_claude, th_solarized: th_solarized, th_light: th_light
+  })
+}
+
+// ============================================================================
+// 6. Shared Visual Benchmark Cards & Rust/Electron Comparison Table
+// ============================================================================
+fn benchmark_bars_view() {
+  return div({class: "bench-grid"},
+    div({class: "bench-card"},
+      h3("Full Runtime Disk Footprint (Smaller = Better)"),
+      p({class: "bench-sub"}, "Complete runnable distribution (`lcode` + `plugins/` + `ui/` + `ext_host/`) vs Desktop IDEs"),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Lube Code (lcode · 767 KB binary)"), span("3.32 MB (431x smaller)")),
+        div({class: "bar-track"}, div({class: "bar-fill w-2"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("RSCode (Rust + GPUI port)"), span("~24.0 MB")),
+        div({class: "bar-track"}, div({class: "bar-fill indigo w-11"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("SideX (Rust Tauri v2 + Code-OSS)"), span("~31.0 MB")),
+        div({class: "bar-track"}, div({class: "bar-fill indigo w-14"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Zed (Rust + GPUI)"), span("~75.0 MB")),
+        div({class: "bar-track"}, div({class: "bar-fill indigo w-22"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Visual Studio Code (Electron .app)"), span("1,433.7 MB")),
+        div({class: "bar-track"}, div({class: "bar-fill rose w-100"}))
+      )
+    ),
+    div({class: "bench-card"},
+      h3("CLI & Cold GUI Startup Latency on Apple Silicon"),
+      p({class: "bench-sub"}, "Measured by `bench/run_benchmark.py` opening `src/main.lube` with 57 extensions"),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("lcode --list-extensions (57 exts)"), span("13.13 ms min / 17.50 ms med")),
+        div({class: "bar-track"}, div({class: "bar-fill w-4"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("code --list-extensions (57 exts)"), span("364.13 ms min / 460.42 ms med (26.3x slower)")),
+        div({class: "bar-track"}, div({class: "bar-fill rose w-100"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("lcode Native NSWindow + WKWebView Open"), span("151.90 ms best / 201.34 ms med")),
+        div({class: "bar-track"}, div({class: "bar-fill w-18"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("lcode VM Boot -> Tokenized & Ready to Edit"), span("332.44 ms best / 377.96 ms med")),
+        div({class: "bar-track"}, div({class: "bar-fill w-32"}))
+      )
+    ),
+    div({class: "bench-card"},
+      h3("Total Process-Tree Memory (RSS, All 57 Extensions Loaded)"),
+      p({class: "bench-sub"}, "Every helper process summed (`lcode` + 3 Apple WebKit processes + `node host.js`)"),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("lcode Full Tree (5 processes, 57 exts)"), span("257.55 MB RSS")),
+        div({class: "bar-track"}, div({class: "bar-fill w-11"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("  |- lcode VM + C99 lcode_os.dylib"), span("100.92 MB")),
+        div({class: "bar-track"}, div({class: "bar-fill indigo w-7"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("  |- WebKit (WebContent + GPU + Net)"), span("112.62 MB")),
+        div({class: "bar-track"}, div({class: "bar-fill indigo w-7"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("  |- node ext_host/host.js"), span("44.00 MB")),
+        div({class: "bar-track"}, div({class: "bar-fill indigo w-4"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Visual Studio Code Active Session (60 procs)"), span("2,295.31 MB RSS (8.9x more)")),
+        div({class: "bar-track"}, div({class: "bar-fill rose w-100"}))
+      )
+    ),
+    div({class: "bench-card"},
+      h3("Lube `--native --fast` Engine vs. `rustc -C opt-level=3`"),
+      p({class: "bench-sub"}, "8 / 10 benchmarks faster than `-O3` Rust (`0.7x` geo mean — shorter = faster CPU time)"),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("maps (IDE registries & JSON dicts)"), span("76.0 ms vs 236.0 ms Rust (0.3x · 3.1x faster)")),
+        div({class: "bar-track"}, div({class: "bar-fill w-32"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("trees (workspace & AST hierarchies)"), span("22.0 ms vs 55.1 ms Rust (0.4x · 2.5x faster)")),
+        div({class: "bar-track"}, div({class: "bar-fill w-45"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("strings (tokenizers & path slicing)"), span("16.7 ms vs 20.4 ms Rust (0.8x · less RAM)")),
+        div({class: "bar-track"}, div({class: "bar-fill w-84"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Rust Baseline (`rustc -C opt-level=3`)"), span("1.0x reference")),
+        div({class: "bar-track"}, div({class: "bar-fill muted w-100"}))
+      )
+    )
+  )
+}
+
+fn comparison_table_view() {
+  return raw("<div class=\"cmp-table-wrap\"><table class=\"cmp-table\">
+    <thead>
+      <tr>
+        <th>Editor</th>
+        <th>Core Stack</th>
+        <th>App / Runtime Size</th>
+        <th>Cold Window / Ready</th>
+        <th>Memory (RSS)</th>
+        <th>Real VS Code Exts &amp; Webviews</th>
+        <th>Live Zero-Rebuild Hot Reload</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class=\"row-hi\">
+        <td>Lube Code (lcode)</td>
+        <td>Lube VM + Pure C99 + WKWebView</td>
+        <td>3.32 MB (767 KB bin)</td>
+        <td>152 ms win / 0.83s edit (13.5 ms CLI)</td>
+        <td>257.6 MB (57 exts + Node + WebKit)</td>
+        <td>Yes (host.js + WebviewView)</td>
+        <td>Yes (lube --hot &lt; 50 ms)</td>
+      </tr>
+      <tr>
+        <td>RSCode (VSRustium)</td>
+        <td>Rust + GPUI + Bun/Node Host</td>
+        <td>~24 MB</td>
+        <td>~1.9 - 2.5 s</td>
+        <td>~150 - 220 MiB</td>
+        <td>Yes (Bun/Node Host)</td>
+        <td>No (Cargo recompile)</td>
+      </tr>
+      <tr>
+        <td>SideX</td>
+        <td>Rust (Tauri v2) + Code-OSS</td>
+        <td>~31 MB</td>
+        <td>~200 - 500 ms win</td>
+        <td>~50-90 MB idle (~250+ MB w/ exts)</td>
+        <td>Yes (Node sidecar)</td>
+        <td>No (Cargo + TS bundle)</td>
+      </tr>
+      <tr>
+        <td>Lapce</td>
+        <td>Rust + Floem (wgpu)</td>
+        <td>~20 - 50 MB</td>
+        <td>&lt; 500 ms</td>
+        <td>~50 - 150 MB idle</td>
+        <td>No (WASI plugins only)</td>
+        <td>No (Cargo recompile)</td>
+      </tr>
+      <tr>
+        <td>Zed</td>
+        <td>Rust + GPUI (GPU-only)</td>
+        <td>~50 - 100 MB</td>
+        <td>~400 - 1,000 ms</td>
+        <td>~150 - 300 MB idle</td>
+        <td>No (WASM only, no Webviews)</td>
+        <td>No (Cargo recompile)</td>
+      </tr>
+      <tr>
+        <td>VS Code (Stock)</td>
+        <td>Electron (Chromium + Node)</td>
+        <td>1,433.7 MB</td>
+        <td>~2.0 - 12.6 s (460 ms CLI)</td>
+        <td>~800 MB - 2,295 MB (60 procs)</td>
+        <td>Yes (Reference)</td>
+        <td>No</td>
+      </tr>
+    </tbody>
+  </table></div>")
+}
+
+fn timelapse_video_frame() {
+  return div({class: "ide-showcase-frame"},
+    div({class: "ide-frame-bar"},
+      div({class: "win-dots"},
+        span({class: "win-dot r"}),
+        span({class: "win-dot y"}),
+        span({class: "win-dot g"})
+      ),
+      span("43-Milestone 1920x1080 Build Timelapse — From Blank Frame to Full VS Code + AI Agents"),
+      div({class: "timelapse-controls"},
+        button({type: "button", class: "mini-btn active", "data-vid-rate": "1"}, "1x"),
+        button({type: "button", class: "mini-btn", "data-vid-rate": "1.75"}, "1.75x"),
+        button({type: "button", class: "mini-btn", "data-vid-rate": "2.5"}, "2.5x")
+      )
+    ),
+    raw("<video class=\"timelapse-video\" controls muted loop playsinline preload=\"metadata\" poster=\"/assets/shots/hero-antigravity-copilot.png\"><source src=\"/assets/shots/lcode_timelapse.mp4\" type=\"video/mp4\"></video>")
+  )
+}
+
+// ============================================================================
+// 7. Pages: Homepage (`/`), Timelapse & Gallery (`/showcase`), `/benchmarks`, `/docs`
+// ============================================================================
+fn HomePage() component {
+  mut explorer = WorkbenchLab()
+  return div(
+    site_nav("home"),
+    main(
+      // --- Hero ---
+      section({class: "hero"},
+        div({class: "container"},
+          div({class: "hero-top"},
+            div({class: "hero-icon-wrap"},
+              img({class: "hero-app-icon", src: "/assets/lubecode.png", alt: "Lube Code icon"})
+            ),
+            div({class: "chip-row"},
+              span({class: "chip chip-blue"},    "3.32 MB Full Runtime"),
+              span({class: "chip chip-emerald"}, "152 ms Native Window"),
+              span({class: "chip chip-amber"},   "431x Smaller than VS Code"),
+              span({class: "chip chip-violet"},  "57+ Real VS Code Extensions"),
+              span({class: "chip chip-cyan"},    "lube --hot Self-Hosting")
+            ),
+            h1(
+              span("Visual Studio Code, rebuilt from scratch "),
+              br(),
+              span({class: "hero-grad"}, "in Lube & pure C99.")
+            ),
+            p({class: "hero-lead"},
+              "Zero Electron. Zero bundled Chromium. 100% pure vector SVG icons. Lube Code (lcode) delivers 1:1 VS Code workflows, real POSIX terminals, and unmodified VS Code extensions (Antigravity, Copilot Chat, Claude Code) in a 767 KB binary — or runs directly as a live self-modifying .lube script."
+            ),
+            div({class: "install-box"},
+              div({id: "install-line", class: "install-cmd"},
+                span({class: "install-prompt"}, "$"),
+                span("curl -fsSL https://lubecode.org/install.sh | sh")
+              ),
+              button({type: "button", class: "copy-btn", "data-copy": "curl -fsSL https://lubecode.org/install.sh | sh"}, "Copy")
+            ),
+            div({class: "hero-actions"},
+              a({class: "btn btn-primary", href: "/docs/getting-started"}, "Install & CLI Guide"),
+              a({class: "btn btn-secondary", href: "/showcase"}, "Watch 43-Step Timelapse"),
+              a({class: "btn btn-secondary", href: "/benchmarks"}, "Benchmarks vs Rust & Electron"),
+              a({class: "btn btn-secondary", href: "/#explorer"}, "Live Architecture Explorer")
+            )
+          ),
+
+          div({class: "ide-showcase-frame"},
+            div({class: "ide-frame-bar"},
+              div({class: "win-dots"},
+                span({class: "win-dot r"}),
+                span({class: "win-dot y"}),
+                span({class: "win-dot g"})
+              ),
+              span("lcode — Google Antigravity + copilot_service.lube (Retina HiDPI Minimap) + Live Streaming GitHub Copilot Agent"),
+              span("257.6 MB RSS · 57 Extensions")
+            ),
+            img({src: "/assets/shots/hero-antigravity-copilot.png", alt: "Lube Code running Google Antigravity, Lube editor with sharp Retina minimap, and live streaming GitHub Copilot Chat"})
+          ),
+
+          // --- Key Metrics Strip ---
+          div({class: "stat-strip"},
+            div({class: "stat-card"},
+              div({class: "stat-val emerald"}, "431.4x"),
+              div({class: "stat-label"}, "smaller on disk (3.32 MB full runtime vs 1.43 GB VS Code)")
+            ),
+            div({class: "stat-card"},
+              div({class: "stat-val cyan"}, "13.5 ms"),
+              div({class: "stat-label"}, "CLI cold boot (26.3x faster --list-extensions)")
+            ),
+            div({class: "stat-card"},
+              div({class: "stat-val"}, "152 ms"),
+              div({class: "stat-label"}, "native NSWindow + WKWebView open (332 ms ready-to-edit)")
+            ),
+            div({class: "stat-card"},
+              div({class: "stat-val emerald"}, "257.6 MB"),
+              div({class: "stat-label"}, "total RSS across all 57 extensions + WebKit (vs 2.30 GB Electron)")
+            )
+          )
+        )
+      ),
+
+      // --- Live Server-Driven Interactive Explorer ---
+      section({id: "explorer", class: "section"},
+        div({class: "container"},
+          div({class: "section-head"},
+            span({class: "chip chip-emerald"}, "Dogfooded on Lube WebSockets"),
+            h2("Explore Lube Code Live"),
+            p("This website itself is a `.lube` script running on Lube's built-in `web` server. Click through the tabs below to compare `lcode` against Electron and Rust ports, test CLI commands, and inspect all 4 source layers over a live WebSocket.")
+          ),
+          explorer
+        )
+      ),
+
+      // --- 6 Core Engineering Pillars ---
+      section({class: "section"},
+        div({class: "container"},
+          div({class: "section-head"},
+            span({class: "chip chip-blue"}, "Clean-Room Engineering"),
+            h2("1:1 VS Code Power Without the 1.4 GB Electron Tax"),
+            p("Every subsystem was engineered from first principles for instant response, zero dependency rot, and real extension compatibility.")
+          ),
+          div({class: "pillars-grid"},
+            div({class: "pillar-card"},
+              div({class: "pillar-top"}, span({class: "chip chip-blue"}, "Pure C99 · 2,056 LoC"), raw(SVG_CPU)),
+              h3("Native Cocoa & OS WebKit Shell"),
+              p("Replaces 1.4 GB of bundled Chromium with macOS `NSWindow`, `WKWebView`, real `NSMenu` menus, native file panels, and `NSPasteboard` — plus `--web` mode for any browser.")
+            ),
+            div({class: "pillar-card"},
+              div({class: "pillar-top"}, span({class: "chip chip-violet"}, "57+ Extensions"), raw(SVG_PUZZLE)),
+              h3("Real VS Code Extensions & AI UIs"),
+              p("Scans `~/.vscode/extensions` in 13 ms, queries the Official VS Marketplace & Open VSX, and hosts `WebviewViewProvider` panels for Antigravity, Copilot Chat, and Claude Code.")
+            ),
+            div({class: "pillar-card"},
+              div({class: "pillar-top"}, span({class: "chip chip-emerald"}, "lube --hot"), raw(SVG_REFRESH)),
+              h3("Self-Hosting Live Hot Reload"),
+              p("Run `lcode` directly as a `.lube` script, edit its own backend routes or UI inside `lcode`, press `Cmd+S`, and hot-patch the running IDE in < 50 ms without dropping PTYs.")
+            ),
+            div({class: "pillar-card"},
+              div({class: "pillar-top"}, span({class: "chip chip-cyan"}, "2x Retina Canvas"), raw(SVG_LAYERS)),
+              h3("Multi-Cursor Editor, Diff & Sharp Minimap"),
+              p("Virtualized viewport, `Cmd+D` / `Cmd+Shift+L` multi-cursors, physical-pixel `devicePixelRatio` minimap, rainbow brackets, side-by-side LCS Diff Editor, and universal `6px` draggable sashes.")
+            ),
+            div({class: "pillar-card"},
+              div({class: "pillar-top"}, span({class: "chip chip-amber"}, "POSIX forkpty"), raw(SVG_TERMINAL)),
+              h3("TrueColor PTY Terminals & Graphical Debugger"),
+              p("Multi-tab, side-by-side split `xterm-256color` terminals backed by real POSIX pseudo-terminals (`TIOCSWINSZ`), `.vscode/tasks.json`, and `lube --debug` breakpoints & call stack.")
+            ),
+            div({class: "pillar-card"},
+              div({class: "pillar-top"}, span({class: "chip chip-red"}, "0.7x Rust -O3"), raw(SVG_BOLT)),
+              h3("Script in Dev, Machine Code in Release"),
+              p("Powered by Lube's dual-tier VM & `--build --native --fast` compiler — beating `rustc -O3` on hash maps (`0.3x`), trees (`0.4x`), and strings (`0.8x`).")
+            )
+          )
+        )
+      ),
+
+      // --- 43-Step Build Timelapse Video ---
+      section({class: "section"},
+        div({class: "container"},
+          div({class: "section-head"},
+            span({class: "chip chip-cyan"}, "Live Hot-Reload Progression"),
+            h2("Watch `lcode` Grow Across 43 Live Milestones"),
+            p("Captured at uniform `1920x1080` while developing `lcode` live under `lube --hot` — from initial dark shell to multi-cursor editing, 10 themes, VS Marketplace, Retina minimap, Antigravity, Claude Code, and streaming Copilot Agent.")
+          ),
+          timelapse_video_frame()
+        )
+      ),
+
+      // --- Benchmarks & Comparison ---
+      section({class: "section"},
+        div({class: "container"},
+          div({class: "section-head"},
+            span({class: "chip chip-amber"}, "Empirical Apple Silicon Benchmarks"),
+            h2("Measured Head-to-Head Against Electron & Rust Ports"),
+            p("Every number below comes directly from `bench/run_benchmark.py` (`bench/latest_results.json`) and published Rust IDE benchmarks.")
+          ),
+          benchmark_bars_view(),
+          comparison_table_view()
+        )
+      ),
+
+      // --- Documentation Cards ---
+      section({class: "section"},
+        div({class: "container"},
+          div({class: "section-head"},
+            span({class: "chip chip-violet"}, "Documentation"),
+            h2("Dive Into the Engineering Guides"),
+            p("Learn how to install `lcode`, run it as a live self-modifying `.lube` script, extend the `vscode.*` host, and reproduce every benchmark.")
+          ),
+          div({class: "pillars-grid"},
+            DOC_GUIDES.map(fn(g) => a({class: "pillar-card", href: "/docs/" + g.slug},
+              span({class: "chip " + g.chip}, g.badge),
+              h3(g.short),
+              p(g.blurb)
+            ))
+          )
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
+fn ShowcasePage() {
+  return div(
+    site_nav("showcase"),
+    main({class: "container"},
+      section({class: "section"},
+        div({class: "section-head"},
+          span({class: "chip chip-cyan"}, "43-Frame 1080p Timelapse"),
+          h2("Zero-Restart Evolution Under `lube --hot`"),
+          p("Every milestone below was hot-swapped into the running `lcode` workbench at `1920x1080` without restarting the native window.")
+        ),
+        timelapse_video_frame()
+      ),
+      section({class: "section"},
+        div({class: "section-head"},
+          span({class: "chip chip-blue"}, "1920x1080 Workbench Captures"),
+          h2("Pixel-Accurate VS Code Fidelity & Authentic AI Agents"),
+          p("100% inline vector `<svg>` icons, universal draggable dividers, real VS Marketplace extensions, and live extension webviews.")
+        ),
+        div({class: "showcase-grid"},
+          SHOWCASE_SHOTS.map(fn(it) => article({class: "shot-card"},
+            div({class: "shot-img-wrap"},
+              img({src: it.img, alt: it.title})
+            ),
+            div({class: "shot-body"},
+              div(span({class: "chip " + it.chip}, it.tag)),
+              h3(it.title),
+              p(it.desc),
+              div({class: "shot-cmd"}, "$ " + it.cmd)
+            )
+          ))
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
+fn BenchmarksPage() {
+  return div(
+    site_nav("benchmarks"),
+    main({class: "container"},
+      section({class: "section"},
+        div({class: "section-head"},
+          span({class: "chip chip-amber"}, "Apple Silicon arm64 · 57 Extensions"),
+          h2("Startup, Memory Footprint & Rust/Electron Comparison"),
+          p("Measured reproducibly via `bench/run_benchmark.py` summing every process in the process tree (`lcode` + WebKit helpers + Node Extension Host).")
+        ),
+        benchmark_bars_view(),
+        comparison_table_view()
+      ),
+      section({class: "section"},
+        div({class: "section-head"},
+          h2("Reproduce Every Measurement Yourself"),
+          p("The full automated benchmark harness ships in `bench/run_benchmark.py` and writes structured metrics to `bench/latest_results.json`.")
+        ),
+        code_window("Reproduce cold CLI, start-before-edit & process-tree RSS benchmarks", "git clone https://github.com/lubelang/lube-code.git
+cd lube-code
+make                            # compiles plugins/lcode_os.dylib + 767 KB ./lcode
+python3 bench/run_benchmark.py  # measures disk, CLI, cold GUI time-to-edit & full process-tree RSS
+cat bench/latest_results.json", "sh"),
+        div({class: "hero-actions"},
+          a({class: "btn btn-primary", href: "/docs/benchmarks"}, "Read Full Benchmark Methodology & Tables")
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
+fn DocsPage(slug) {
+  mut idx = find_index(DOC_GUIDES, fn(g) => g.slug == slug)
+  if idx < 0 { idx = 0 }
+  imut cur = DOC_GUIDES[idx]
+  imut doc = DOCS_CACHE[cur.slug]
+
+  mut prev_node = div()
+  if idx > 0 {
+    imut pg = DOC_GUIDES[idx - 1]
+    prev_node = a({class: "pager-card", href: "/docs/" + pg.slug},
+      span({class: "pager-dir"}, "Previous"),
+      span({class: "pager-title"}, pg.short)
+    )
+  }
+  mut next_node = div()
+  if idx + 1 < len(DOC_GUIDES) {
+    imut ng = DOC_GUIDES[idx + 1]
+    next_node = a({class: "pager-card", href: "/docs/" + ng.slug},
+      span({class: "pager-dir"}, "Next"),
+      span({class: "pager-title"}, ng.short)
+    )
+  }
+
+  return div(
+    site_nav("docs"),
+    div({class: "container docs-layout"},
+      aside({class: "docs-sidebar"},
+        p({class: "sidebar-group-title"}, "Lube Code Guides"),
+        nav({class: "sidebar-nav"},
+          DOC_GUIDES.map(fn(g) => a({
+            class: active_cls(g.slug == cur.slug, "sidebar-link"),
+            href: "/docs/" + g.slug
+          }, g.short))
+        )
+      ),
+      article({class: "doc-prose"},
+        raw(doc.html),
+        div({class: "doc-pager"}, prev_node, next_node)
+      ),
+      aside({class: "docs-toc"},
+        p({class: "sidebar-group-title"}, "On This Page"),
+        ul({class: "toc-list"},
+          doc.toc.map(fn(item) => li({class: item.level == 3 and "toc-h3" or "toc-h2"},
+            a({href: "#" + item.id}, item.title)
+          ))
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
+// ============================================================================
+// 8. Smoke Test Mode (`--smoke-test`) & Production Lube Web Server
+// ============================================================================
+if smoke_test {
+  imut show_html  = html(ShowcasePage())
+  imut bench_html = html(BenchmarksPage())
+  assert(contains(show_html, "lcode_timelapse.mp4"), "timelapse missing")
+  assert(contains(bench_html, "431.4x") or contains(bench_html, "431x"), "benchmarks missing")
+  for g in DOC_GUIDES {
+    imut dh = html(DocsPage(g.slug))
+    assert(len(dh) > 1500, "doc page too short: " + g.slug)
+  }
+  print("lubecode.org smoke test passed: showcase, benchmarks, and all {len(DOC_GUIDES)} docs guides pre-rendered cleanly!")
+  exit(0)
+}
+
+imut PAGE_ASSETS = {
+  styles:  ["/assets/site.css"],
+  scripts: ["/assets/site.js"]
+}
+
+imut SITE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+imut app = App({
+  host: "127.0.0.1",
+  trust_proxy: true,
+  policy: {
+    csp: SITE_CSP,
+    hosts: ["lubecode.org", "www.lubecode.org", "127.0.0.1", "localhost", "203.161.47.231"]
+  }
+})
+
+app.static("/assets", PUBLIC_DIR)
+
+app.get("/healthz", fn(req) => "ok")
+
+app.get("/favicon.ico", fn(req) => {
+  status: 302,
+  headers: {"Location": "/assets/lubecode.png"},
+  body: ""
+})
+
+app.get("/apple-touch-icon.png", fn(req) => {
+  status: 302,
+  headers: {"Location": "/assets/lubecode.png"},
+  body: ""
+})
+
+app.get("/install.sh", fn(req) => {
+  type: "text/x-shellscript; charset=utf-8",
+  body: read_file(PUBLIC_DIR + "/install.sh")
+})
+
+app.get("/robots.txt", fn(req) => "User-agent: *\nAllow: /\nSitemap: https://lubecode.org/sitemap.xml\n")
+
+app.get("/sitemap.xml", fn(req) {
+  mut urls = ["/", "/showcase", "/benchmarks", "/docs/getting-started",
+              "/docs/architecture", "/docs/extensions-and-ai", "/docs/benchmarks"]
+  mut xml = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+             "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
+  for u in urls {
+    xml.push("  <url><loc>https://lubecode.org" + u + "</loc></url>")
+  }
+  xml.push("</urlset>")
+  return {type: "application/xml; charset=utf-8", body: join(xml, "\n")}
+})
+
+app.page("/", fn(req) => HomePage(), {
+  title: "Lube Code (lcode) — 3.32 MB Native VS Code Clone Built in Lube & Pure C99",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/showcase", fn(req) => ShowcasePage(), {
+  title: "43-Step Timelapse & Workbench Gallery — Lube Code (lcode)",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/benchmarks", fn(req) => BenchmarksPage(), {
+  title: "Benchmarks vs Electron & Rust IDEs — Lube Code (lcode)",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/docs", fn(req) => DocsPage("getting-started"), {
+  title: "Documentation — Lube Code (lcode)",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+for g in DOC_GUIDES {
+  imut slug = g.slug
+  imut doc_title = DOCS_CACHE[slug].title + " — Lube Code Documentation"
+  app.page("/docs/" + slug, fn(req) => DocsPage(slug), {
+    title: doc_title,
+    styles: PAGE_ASSETS.styles,
+    scripts: PAGE_ASSETS.scripts
+  })
+}
+
+print("lubecode.org Lube web server listening on http://127.0.0.1:{listen_port}")
+app.serve(listen_port)

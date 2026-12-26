@@ -1,0 +1,235 @@
+// git_service.lube - Full 1:1 VS Code Git Source Control Backend
+import fs
+import sys
+
+fn git_status(root: str): Object {
+  if root == "" {
+    return {isRepo: false, branch: "", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [], conflicts: []}
+  }
+  imut res = sys.run(["git", "status", "--porcelain=v1", "-b"], {cwd: root})
+  if res.code != 0 {
+    return {isRepo: false, branch: "", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [], conflicts: []}
+  }
+  mut branch = "HEAD"
+  mut ahead = 0
+  mut behind = 0
+  mut staged = []
+  mut unstaged = []
+  mut untracked = []
+  mut conflicts = []
+
+  for line in res.stdout.split("\n") {
+    if len(line) < 3 { continue }
+    if line.starts_with("## ") {
+      imut head_info = line.slice(3)
+      imut bpart = head_info.split("...")[0].split(" ")[0]
+      if bpart != "" and not bpart.starts_with("No") { branch = bpart }
+      if "ahead " in head_info {
+        imut ap = head_info.split("ahead ")[1].split(",")[0].split("]")[0]
+        ahead = Number(ap.trim(), 0)
+      }
+      if "behind " in head_info {
+        imut bp = head_info.split("behind ")[1].split(",")[0].split("]")[0]
+        behind = Number(bp.trim(), 0)
+      }
+      continue
+    }
+    imut x = line.slice(0, 1)
+    imut y = line.slice(1, 2)
+    mut file = line.slice(3).trim()
+    if " -> " in file { file = file.split(" -> ")[-1] }
+
+    if (x == "U" or y == "U") or (x == "A" and y == "A") or (x == "D" and y == "D") {
+      conflicts.push({file: file, status: "{x}{y}"})
+    } else if x == "?" and y == "?" {
+      untracked.push({file: file, status: "U"})
+    } else {
+      if x != " " and x != "?" { staged.push({file: file, status: x}) }
+      if y != " " and y != "?" { unstaged.push({file: file, status: y}) }
+    }
+  }
+  return {
+    isRepo: true,
+    branch: branch,
+    ahead: ahead,
+    behind: behind,
+    staged: staged,
+    unstaged: unstaged,
+    untracked: untracked,
+    conflicts: conflicts
+  }
+}
+
+fn git_diff_file(root: str, rel_path: str, staged: Bool = false): Object {
+  imut full = resolve_workspace_path(root, rel_path)
+  mut original = ""
+  mut modified = ""
+
+  if staged {
+    imut hres = sys.run(["git", "show", "HEAD:{rel_path}"], {cwd: root})
+    if hres.code == 0 { original = hres.stdout }
+    imut ires = sys.run(["git", "show", ":0:{rel_path}"], {cwd: root})
+    if ires.code == 0 { modified = ires.stdout }
+  } else {
+    imut ires = sys.run(["git", "show", ":0:{rel_path}"], {cwd: root})
+    if ires.code == 0 {
+      original = ires.stdout
+    } else {
+      imut hres = sys.run(["git", "show", "HEAD:{rel_path}"], {cwd: root})
+      if hres.code == 0 { original = hres.stdout }
+    }
+    if fs.exists(full) and not fs.is_dir(full) {
+      try { modified = read_file(full) } catch _ {}
+    }
+  }
+
+  mut diff_args = ["git", "diff", "--", rel_path]
+  if staged { diff_args = ["git", "diff", "--cached", "--", rel_path] }
+  imut pres = sys.run(diff_args, {cwd: root})
+  return {
+    file: rel_path,
+    staged: staged,
+    original: original,
+    modified: modified,
+    patch: pres.stdout
+  }
+}
+
+fn git_gutter_annotations(root: str, rel_path: str): Object {
+  imut res = sys.run(["git", "diff", "-U0", "HEAD", "--", rel_path], {cwd: root})
+  if res.code != 0 or res.stdout == "" {
+    return {added: [], modified: [], deleted: []}
+  }
+  mut added = []
+  mut modified = []
+  mut deleted = []
+
+  for line in res.stdout.split("\n") {
+    if not line.starts_with("@@ ") { continue }
+    // Parse @@ -oldStart[,oldCount] +newStart[,newCount] @@
+    imut parts = line.split(" ")
+    if len(parts) < 3 { continue }
+    imut old_p = parts[1].slice(1).split(",")
+    imut new_p = parts[2].slice(1).split(",")
+    mut old_cnt = 1
+    if len(old_p) >= 2 { old_cnt = Number(old_p[1], 1) }
+    imut new_start = Number(new_p[0], 1)
+    mut new_cnt = 1
+    if len(new_p) >= 2 { new_cnt = Number(new_p[1], 1) }
+
+    if old_cnt == 0 and new_cnt > 0 {
+      for k in 0..new_cnt { added.push(new_start + k) }
+    } else if new_cnt == 0 and old_cnt > 0 {
+      deleted.push(max(1, new_start))
+    } else {
+      imut mod_n = min(old_cnt, new_cnt)
+      for k in 0..mod_n { modified.push(new_start + k) }
+      if new_cnt > old_cnt {
+        for k in mod_n..new_cnt { added.push(new_start + k) }
+      }
+    }
+  }
+  return {added: added, modified: modified, deleted: deleted}
+}
+
+fn git_stage(root: str, paths: List): Object {
+  if len(paths) == 0 { return git_status(root) }
+  sys.run(["git", "add", "--"] + paths, {cwd: root})
+  return git_status(root)
+}
+
+fn git_stage_all(root: str): Object {
+  sys.run(["git", "add", "-A"], {cwd: root})
+  return git_status(root)
+}
+
+fn git_unstage(root: str, paths: List): Object {
+  if len(paths) == 0 { return git_status(root) }
+  imut r = sys.run(["git", "restore", "--staged", "--"] + paths, {cwd: root})
+  if r.code != 0 { sys.run(["git", "reset", "HEAD", "--"] + paths, {cwd: root}) }
+  return git_status(root)
+}
+
+fn git_unstage_all(root: str): Object {
+  imut r = sys.run(["git", "restore", "--staged", "."], {cwd: root})
+  if r.code != 0 { sys.run(["git", "reset", "HEAD"], {cwd: root}) }
+  return git_status(root)
+}
+
+fn git_discard(root: str, rel_path: str): Object {
+  imut r = sys.run(["git", "checkout", "--", rel_path], {cwd: root})
+  if r.code != 0 {
+    imut full = resolve_workspace_path(root, rel_path)
+    if fs.exists(full) and not fs.is_dir(full) { fs.remove_file(full) }
+  }
+  return git_status(root)
+}
+
+fn git_commit(root: str, message: str, amend: Bool = false): Object {
+  if message.trim() == "" and not amend {
+    return {ok: false, error: "Commit message cannot be empty"}
+  }
+  mut argv = ["git", "commit", "-m", message]
+  if amend { argv = ["git", "commit", "--amend", "-m", message] }
+  imut res = sys.run(argv, {cwd: root})
+  return {
+    ok: res.code == 0,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    status: git_status(root)
+  }
+}
+
+fn git_branches(root: str): Object {
+  imut res = sys.run(["git", "branch", "-a", "--no-color"], {cwd: root})
+  if res.code != 0 { return {current: "", branches: []} }
+  mut current = ""
+  mut branches = []
+  for ln in res.stdout.split("\n") {
+    imut t = ln.trim()
+    if t == "" or "->" in t { continue }
+    if ln.starts_with("* ") {
+      current = ln.slice(2).trim()
+      branches.push(current)
+    } else {
+      branches.push(t)
+    }
+  }
+  return {current: current, branches: branches}
+}
+
+fn git_checkout(root: str, branch: str, create_new: Bool = false): Object {
+  mut argv = ["git", "checkout", branch]
+  if create_new { argv = ["git", "checkout", "-b", branch] }
+  imut res = sys.run(argv, {cwd: root})
+  return {
+    ok: res.code == 0,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    status: git_status(root)
+  }
+}
+
+fn git_log(root: str, limit: Number = 40): List {
+  imut res = sys.run(["git", "log", "-n", str(limit), "--pretty=format:%h|%an|%ar|%s"], {cwd: root})
+  if res.code != 0 { return [] }
+  mut items = []
+  for ln in res.stdout.split("\n") {
+    if ln.trim() == "" { continue }
+    imut p = ln.split("|")
+    if len(p) >= 4 {
+      items.push({
+        hash: p[0],
+        author: p[1],
+        date: p[2],
+        subject: p.slice(3).join("|")
+      })
+    }
+  }
+  return items
+}
+
+fn git_init(root: str): Object {
+  imut res = sys.run(["git", "init"], {cwd: root})
+  return {ok: res.code == 0, status: git_status(root)}
+}

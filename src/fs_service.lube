@@ -1,0 +1,113 @@
+// fs_service.lube - Workspace Explorer, File Read/Write, Search & Replace
+import fs
+import sys
+import lcode_os
+
+fn resolve_workspace_path(root: str, rel_or_abs: str): str {
+  if rel_or_abs == "" { return root }
+  if rel_or_abs.starts_with("/") { return rel_or_abs }
+  if root == "" or root == "/" { return "/{rel_or_abs}" }
+  return "{root}/{rel_or_abs}"
+}
+
+fn list_directory_tree(root: str, rel: str = "", depth: Number = 2): List {
+  imut target = resolve_workspace_path(root, rel)
+  if not fs.exists(target) or not fs.is_dir(target) { return [] }
+  imut names = fs.list_dir(target)
+  mut dirs = []
+  mut files = []
+  for name in names {
+    if name == ".DS_Store" { continue }
+    imut full = "{target}/{name}"
+    mut child_rel = name
+    if rel != "" { child_rel = "{rel}/{name}" }
+    imut is_d = fs.is_dir(full)
+    if is_d {
+      mut children = []
+      if depth > 1 and name != ".git" and name != "node_modules" {
+        children = list_directory_tree(root, child_rel, depth - 1)
+      }
+      dirs.push({
+        name: name,
+        path: child_rel,
+        fullPath: full,
+        isDir: true,
+        children: children
+      })
+    } else {
+      files.push({
+        name: name,
+        path: child_rel,
+        fullPath: full,
+        isDir: false,
+        size: fs.file_size(full)
+      })
+    }
+  }
+  return dirs + files
+}
+
+fn read_workspace_file(root: str, path: str): Object {
+  imut full = resolve_workspace_path(root, path)
+  if not fs.exists(full) {
+    return {ok: false, error: "File not found: {full}"}
+  }
+  if fs.is_dir(full) {
+    return {ok: false, error: "Path is a directory: {full}"}
+  }
+  imut sz = fs.file_size(full)
+  if sz > 5 * 1024 * 1024 {
+    return {ok: true, path: path, fullPath: full, binary: true, size: sz, content: "[File > 5 MB]"}
+  }
+  imut raw = fs.read_bytes(full)
+  imut chk = min(len(raw), 1024)
+  for i in 0..chk {
+    if raw[i] == 0 {
+      return {ok: true, path: path, fullPath: full, binary: true, size: sz, hex: raw.slice(0, min(len(raw), 512)).hex(), content: ""}
+    }
+  }
+  return {
+    ok: true,
+    path: path,
+    fullPath: full,
+    binary: false,
+    size: sz,
+    mtime: lcode_os.mtime_ms(full),
+    content: raw.decode()
+  }
+}
+
+fn write_workspace_file(root: str, path: str, content: str): Object {
+  imut full = resolve_workspace_path(root, path)
+  // Ensure parent dir exists
+  imut parts = full.split("/")
+  if len(parts) > 2 {
+    imut parent = parts.slice(0, len(parts) - 1).join("/")
+    if parent != "" and not fs.exists(parent) { fs.make_dir(parent) }
+  }
+  write_file(full, content)
+  return {ok: true, path: path, fullPath: full, mtime: lcode_os.mtime_ms(full)}
+}
+
+fn replace_in_workspace(root: str, query: str, replacement: str, opts: Object): Object {
+  if query == "" { return {ok: false, filesChanged: 0, replacements: 0} }
+  imut hits = lcode_os.workspace_search(root, query, opts)
+  mut files_changed = 0
+  mut total_rep = 0
+  for item in hits {
+    imut rel = get(item, "file", "")
+    imut full = resolve_workspace_path(root, rel)
+    if fs.exists(full) and not fs.is_dir(full) {
+      try {
+        imut content = read_file(full)
+        imut updated = content.replace(query, replacement)
+        if updated != content {
+          write_file(full, updated)
+          files_changed += 1
+          total_rep += len(get(item, "matches", []))
+        }
+      } catch _ {}
+    }
+  }
+  return {ok: true, filesChanged: files_changed, replacements: total_rep}
+}

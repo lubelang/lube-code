@@ -1,0 +1,22 @@
+# Compiled Lube standalone binary & C99 native plugins
+/lcode
+/website/lcode-site
+/plugins/
+*.dylib
+*.so
+*.dll
+*.o
+*.a
+*.dSYM/
+
+# Local development timelapse capture directory
+/timelapse/
+
+# macOS & editor temporary files
+.DS_Store
+._*
+*.swp
+*.log
+
+# Node (if any local tooling is run)
+node_modules/

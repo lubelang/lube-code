@@ -1,0 +1,723 @@
+// extensions.lube - Real VS Code Extension Loader (~/.vscode/extensions, ~/.antigravity/extensions, Built-in Copilot Chat, .vsix, Official VS Marketplace + Open VSX)
+import fs
+import sys
+import lcode_os
+
+fn if_trim_dot(p: str): str {
+  if p.starts_with("./") { return p.slice(2) }
+  if p.starts_with("/") { return p.slice(1) }
+  return p
+}
+
+fn _localize_nls(raw_val: str, nls: Object): str {
+  if len(raw_val) >= 3 and raw_val.starts_with("%") and raw_val.ends_with("%") {
+    imut k = raw_val.slice(1, len(raw_val) - 1)
+    if has(nls, k) { return str(nls[k]) }
+  }
+  return raw_val
+}
+
+fn _eval_view_when(when_expr: str, workspace: str): Bool {
+  imut w = when_expr.trim()
+  if w == "" or w == "true" { return true }
+  if w == "false" { return false }
+  // Modern VS Code supports Secondary Sidebar, so skip legacy duplicate primary-bar fallback
+  if "doesNotSupportSecondarySidebar" in w and not ("!claude-code:doesNotSupportSecondarySidebar" in w) {
+    return false
+  }
+  if "github.copilot.chat.showLogView" in w or "github.copilot.chat.showContextInspectorView" in w {
+    return false
+  }
+  if "inRustProject" in w {
+    return fs.exists("{workspace}/Cargo.toml")
+  }
+  if "gradle:activated" in w {
+    return fs.exists("{workspace}/build.gradle") or fs.exists("{workspace}/build.gradle.kts")
+  }
+  if "cmake:" in w {
+    return fs.exists("{workspace}/CMakeLists.txt")
+  }
+  if "makefile:" in w {
+    return fs.exists("{workspace}/Makefile") or fs.exists("{workspace}/makefile")
+  }
+  if "workspaceHasPython" in w {
+    return fs.exists("{workspace}/pyproject.toml") or fs.exists("{workspace}/requirements.txt") or fs.exists("{workspace}/setup.py")
+  }
+  if "config.powershell.sideBar.CommandExplorerVisibility" in w {
+    return false
+  }
+  return true
+}
+
+fn _read_icon_spec(ext_dir: str, ext_id: str, icon_val): Object {
+  mut rel = ""
+  if type(icon_val) == "Object" {
+    rel = str(get(icon_val, "dark", get(icon_val, "light", "")))
+  } else {
+    rel = str(icon_val)
+  }
+  if rel == "" { return {kind: "none", svg: "", codicon: "", assetPath: ""} }
+  if rel.starts_with("$(") and rel.ends_with(")") {
+    return {kind: "codicon", svg: "", codicon: rel.slice(2, len(rel) - 1), assetPath: ""}
+  }
+  imut clean = if_trim_dot(rel)
+  imut full = "{ext_dir}/{clean}"
+  if fs.exists(full) and not fs.is_dir(full) {
+    if clean.lower().ends_with(".svg") {
+      mut raw_svg = ""
+      try { raw_svg = read_file(full) } catch _ {}
+      if "<svg" in raw_svg {
+        return {kind: "svg", svg: raw_svg, codicon: "", assetPath: clean}
+      }
+    }
+    return {kind: "asset", svg: "", codicon: "", assetPath: clean, extId: ext_id}
+  }
+  return {kind: "none", svg: "", codicon: "", assetPath: ""}
+}
+
+fn _parse_ext_dir(ext_dir: str, source_tag: str, workspace: str): Object {
+  imut pkg_path = "{ext_dir}/package.json"
+  if not fs.exists(pkg_path) { return {valid: false} }
+  mut pkg = {}
+  try {
+    pkg = lcode_os.json_parse(read_file(pkg_path), {})
+  } catch _ {
+    return {valid: false}
+  }
+  if type(pkg) != "Object" { return {valid: false} }
+  imut name = str(get(pkg, "name", ""))
+  if name == "" { return {valid: false} }
+  imut publisher = str(get(pkg, "publisher", "local"))
+  imut version = str(get(pkg, "version", "0.1.0"))
+
+  mut nls = {}
+  imut nls_path = "{ext_dir}/package.nls.json"
+  if fs.exists(nls_path) {
+    try { nls = lcode_os.json_parse(read_file(nls_path), {}) } catch _ {}
+  }
+
+  mut display_name = _localize_nls(str(get(pkg, "displayName", name)), nls)
+  mut desc = _localize_nls(str(get(pkg, "description", "")), nls)
+  imut ext_id = "{publisher}.{name}"
+  if ext_id == "GitHub.copilot-chat" and display_name == "GitHub Copilot" {
+    display_name = "GitHub Copilot Chat"
+  }
+
+  imut main_js = str(get(pkg, "main", get(pkg, "browser", "")))
+  imut pkg_type = str(get(pkg, "type", "commonjs"))
+  imut act_events = get(pkg, "activationEvents", [])
+  imut contribs = get(pkg, "contributes", {})
+  imut icon_rel = if_trim_dot(str(get(pkg, "icon", "")))
+  mut icon_full = ""
+  mut has_icon = false
+  if icon_rel != "" and fs.exists("{ext_dir}/{icon_rel}") {
+    icon_full = "{ext_dir}/{icon_rel}"
+    has_icon = true
+  }
+  mut readme_full = ""
+  if fs.exists("{ext_dir}/README.md") { readme_full = "{ext_dir}/README.md" }
+  else if fs.exists("{ext_dir}/readme.md") { readme_full = "{ext_dir}/readme.md" }
+
+  // Extract contributed viewsContainers (activitybar + secondarySidebar), views (including explorer/scm/debug), customEditors, and viewsWelcome
+  mut activity_containers = []
+  mut secondary_containers = []
+  mut builtin_views = []
+  mut custom_editors = []
+  if type(contribs) == "Object" {
+    imut vc_map = get(contribs, "viewsContainers", {})
+    imut views_map = get(contribs, "views", {})
+    imut welcome_list = get(contribs, "viewsWelcome", [])
+    imut raw_ceds = get(contribs, "customEditors", [])
+
+    if type(raw_ceds) == "List" {
+      for ce in raw_ceds {
+        if type(ce) != "Object" { continue }
+        imut vt = str(get(ce, "viewType", ""))
+        if vt != "" {
+          custom_editors.push({
+            viewType: vt,
+            displayName: _localize_nls(str(get(ce, "displayName", display_name)), nls),
+            extId: ext_id,
+            selector: get(ce, "selector", [])
+          })
+        }
+      }
+    }
+
+    // Harvest views contributed to built-in containers (`explorer`, `scm`, `debug`)
+    if type(views_map) == "Object" {
+      for bkey in ["explorer", "scm", "debug"] {
+        if has(views_map, bkey) and type(views_map[bkey]) == "List" {
+          for vw in views_map[bkey] {
+            if type(vw) != "Object" { continue }
+            imut vw_id = str(get(vw, "id", ""))
+            if vw_id == "" { continue }
+            imut vw_when = str(get(vw, "when", ""))
+            if not _eval_view_when(vw_when, workspace) { continue }
+            mut welcomes = []
+            if type(welcome_list) == "List" {
+              for wl in welcome_list {
+                if type(wl) == "Object" and str(get(wl, "view", "")) == vw_id {
+                  imut w_txt = _localize_nls(str(get(wl, "contents", "")), nls)
+                  if w_txt != "" { welcomes.push(w_txt) }
+                }
+              }
+            }
+            builtin_views.push({
+              container: bkey,
+              id: vw_id,
+              name: _localize_nls(str(get(vw, "name", display_name)), nls),
+              viewType: str(get(vw, "type", "tree")),
+              when: vw_when,
+              extId: ext_id,
+              extDisplayName: display_name,
+              welcomes: welcomes
+            })
+          }
+        }
+      }
+    }
+
+    if type(vc_map) == "Object" {
+      for loc_key in ["activitybar", "secondarySidebar"] {
+        imut raw_vcs = get(vc_map, loc_key, [])
+        if type(raw_vcs) == "List" {
+          for vc in raw_vcs {
+            if type(vc) != "Object" { continue }
+            imut vc_id = str(get(vc, "id", ""))
+            if vc_id == "" { continue }
+            imut vc_when = str(get(vc, "when", ""))
+            imut vc_active_by_default = _eval_view_when(vc_when, workspace)
+            imut vc_title = _localize_nls(str(get(vc, "title", display_name)), nls)
+            imut ic = _read_icon_spec(ext_dir, ext_id, get(vc, "icon", ""))
+
+            // Collect child views for this container
+            mut child_views = []
+            mut any_view_visible = false
+            if type(views_map) == "Object" and has(views_map, vc_id) and type(views_map[vc_id]) == "List" {
+              for vw in views_map[vc_id] {
+                if type(vw) != "Object" { continue }
+                imut vw_id = str(get(vw, "id", ""))
+                imut vw_name = _localize_nls(str(get(vw, "name", vc_title)), nls)
+                imut vw_type = str(get(vw, "type", "tree"))
+                imut vw_when = str(get(vw, "when", ""))
+                imut vw_vis = _eval_view_when(vw_when, workspace)
+                if vw_vis { any_view_visible = true }
+
+                // Collect viewsWelcome blocks matching this view
+                mut welcomes = []
+                if type(welcome_list) == "List" {
+                  for wl in welcome_list {
+                    if type(wl) == "Object" and str(get(wl, "view", "")) == vw_id {
+                      imut w_txt = _localize_nls(str(get(wl, "contents", "")), nls)
+                      if w_txt != "" { welcomes.push(w_txt) }
+                    }
+                  }
+                }
+                child_views.push({
+                  id: vw_id,
+                  name: vw_name,
+                  viewType: vw_type,
+                  when: vw_when,
+                  visibility: str(get(vw, "visibility", "expanded")),
+                  visibleByDefault: vw_vis,
+                  welcomes: welcomes
+                })
+              }
+            } else {
+              any_view_visible = true
+            }
+
+            // For Anthropic Claude Code's primary Activity Bar container (`claude-sessions-sidebar`),
+            // include `claudeVSCodeSidebar` (main Claude Code chat webview) right alongside `claudeVSCodeSessionsList`!
+            if vc_id == "claude-sessions-sidebar" and type(views_map) == "Object" and has(views_map, "claude-sidebar") {
+              for cvw in views_map["claude-sidebar"] {
+                if type(cvw) == "Object" {
+                  child_views = [{
+                    id: str(get(cvw, "id", "claudeVSCodeSidebar")),
+                    name: _localize_nls(str(get(cvw, "name", "Claude Code")), nls),
+                    viewType: str(get(cvw, "type", "webview")),
+                    when: "",
+                    visibility: "expanded",
+                    visibleByDefault: true,
+                    welcomes: []
+                  }] + child_views
+                }
+              }
+            }
+
+            imut show_default = vc_active_by_default and (len(child_views) == 0 or any_view_visible)
+            imut entry = {
+              id: vc_id,
+              title: vc_title,
+              extId: ext_id,
+              extDisplayName: display_name,
+              location: loc_key,
+              showByDefault: show_default,
+              iconKind: ic.kind,
+              iconSvg: ic.svg,
+              iconCodicon: ic.codicon,
+              iconAsset: ic.assetPath,
+              views: child_views
+            }
+            if loc_key == "activitybar" {
+              activity_containers.push(entry)
+            } else {
+              secondary_containers.push(entry)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Keep only compact contribution subsets needed downstream (prevents 200KB copilot tool schemas from bloating WS init)
+  mut compact_commands = []
+  if type(contribs) == "Object" and has(contribs, "commands") and type(contribs.commands) == "List" {
+    for cm in contribs.commands {
+      if type(cm) != "Object" { continue }
+      imut cid = str(get(cm, "command", ""))
+      imut ctitle = _localize_nls(str(get(cm, "title", cid)), nls)
+      imut cat = _localize_nls(str(get(cm, "category", display_name)), nls)
+      if cid != "" and not ctitle.starts_with("%") {
+        compact_commands.push({command: cid, title: ctitle, category: cat})
+      }
+    }
+  }
+
+  imut compact_contribs = {
+    themes: get(contribs, "themes", []),
+    commands: compact_commands,
+    snippets: get(contribs, "snippets", [])
+  }
+
+  return {
+    valid: true,
+    id: ext_id,
+    name: name,
+    displayName: display_name,
+    publisher: publisher,
+    version: version,
+    description: desc,
+    dir: ext_dir,
+    source: source_tag,
+    main: main_js,
+    pkgType: pkg_type,
+    activationEvents: act_events,
+    hasIcon: has_icon,
+    iconPath: icon_full,
+    readmePath: readme_full,
+    categories: get(pkg, "categories", []),
+    activityContainers: activity_containers,
+    secondaryContainers: secondary_containers,
+    builtinViews: builtin_views,
+    customEditors: custom_editors,
+    contributes: compact_contribs
+  }
+}
+
+fn scan_installed_extensions(workspace: str = ""): List {
+  imut home = sys.env("HOME", "/tmp")
+  mut ws = workspace
+  if ws == "" { ws = sys.cwd() }
+
+  imut vs_root = "{home}/.vscode/extensions"
+  imut agy_root = "{home}/.antigravity/extensions"
+  imut lc_root = "{lcode_home_dir()}/extensions"
+  imut stamp = "{lcode_os.mtime_ms(vs_root)}:{lcode_os.mtime_ms(agy_root)}:{lcode_os.mtime_ms(lc_root)}:{ws}"
+  imut cache_path = "/tmp/lcode_ext_scan_cache_v3.json"
+  if fs.exists(cache_path) {
+    try {
+      imut cached = lcode_os.json_parse(read_file(cache_path), {})
+      if str(get(cached, "stamp", "")) == stamp and type(get(cached, "items", false)) == "List" {
+        return cached.items
+      }
+    } catch _ {}
+  }
+
+  mut by_id = {}
+
+  // 0. Built-in VS Code GitHub Copilot Chat (bundled inside Visual Studio Code.app in modern VS Code)
+  imut builtin_copilot = "/Applications/Visual Studio Code.app/Contents/Resources/app/extensions/copilot"
+  if fs.exists("{builtin_copilot}/package.json") {
+    imut cp = _parse_ext_dir(builtin_copilot, "vscode-builtin", ws)
+    if get(cp, "valid", false) { by_id[cp.id] = cp }
+  }
+
+  // 1. Real VS Code ~/.vscode/extensions & ~/.antigravity/extensions (sorted so newest version wins)
+  for root_dir in ["{home}/.vscode/extensions", "{home}/.antigravity/extensions"] {
+    if fs.exists(root_dir) and fs.is_dir(root_dir) {
+      imut dirs = fs.list_dir(root_dir).sort()
+      for d in dirs {
+        if d.starts_with(".") { continue }
+        imut full = "{root_dir}/{d}"
+        if fs.is_dir(full) {
+          imut ex = _parse_ext_dir(full, "vscode", ws)
+          if get(ex, "valid", false) { by_id[ex.id] = ex }
+        }
+      }
+    }
+  }
+
+  // 2. Official Lube VS Code extension right in /Volumes/1tb_External/dev/lube-vscode
+  if fs.exists("/Volumes/1tb_External/dev/lube-vscode/package.json") {
+    imut lb = _parse_ext_dir("/Volumes/1tb_External/dev/lube-vscode", "lube-builtin", ws)
+    if get(lb, "valid", false) { by_id[lb.id] = lb }
+  }
+
+  // 3. ~/.lcode/extensions (highest priority: explicit lcode VSIX / Marketplace installs)
+  imut lcode_ext_root = "{lcode_home_dir()}/extensions"
+  if fs.exists(lcode_ext_root) and fs.is_dir(lcode_ext_root) {
+    imut ldirs = fs.list_dir(lcode_ext_root).sort()
+    for d in ldirs {
+      imut full = "{lcode_ext_root}/{d}"
+      if fs.is_dir(full) {
+        imut ex = _parse_ext_dir(full, "lcode", ws)
+        if get(ex, "valid", false) { by_id[ex.id] = ex }
+      }
+    }
+  }
+
+  mut list_out = []
+  for _, v in by_id { list_out.push(v) }
+  imut sorted_out = list_out.sort(fn(e) => if_str_key(e))
+  try {
+    write_file(cache_path, lcode_os.json_stringify({stamp: stamp, items: sorted_out}))
+  } catch _ {}
+  return sorted_out
+}
+
+fn if_str_key(e: Object): str {
+  if e.id == "lube-lang.lube-lang" { return "000_lube" }
+  if e.id == "google.google-antigravity" { return "001_antigravity" }
+  if e.id == "GitHub.copilot-chat" { return "002_copilot_chat" }
+  return e.displayName.lower()
+}
+
+fn harvest_extension_contributions(exts: List): Object {
+  mut themes = []
+  mut commands = []
+  mut snippets = []
+  mut activity_containers = []
+  mut secondary_containers = []
+  mut builtin_views = []
+  mut custom_editors = []
+  mut seen_vc = {}
+
+  for ex in exts {
+    for bv in get(ex, "builtinViews", []) {
+      builtin_views.push(bv)
+    }
+    for ce in get(ex, "customEditors", []) {
+      custom_editors.push(ce)
+    }
+    for ac in get(ex, "activityContainers", []) {
+      if not has(seen_vc, ac.id) {
+        seen_vc[ac.id] = true
+        activity_containers.push(ac)
+      }
+    }
+    for sc in get(ex, "secondaryContainers", []) {
+      if not has(seen_vc, "sec:" + sc.id) {
+        seen_vc["sec:" + sc.id] = true
+        secondary_containers.push(sc)
+      }
+    }
+
+    imut c = get(ex, "contributes", {})
+    if type(c) != "Object" { continue }
+
+    // Color themes from installed extensions
+    if has(c, "themes") and type(c.themes) == "List" {
+      for th in c.themes {
+        if type(th) != "Object" { continue }
+        imut rel_p = str(get(th, "path", ""))
+        if rel_p == "" { continue }
+        imut clean_rel = if_trim_dot(rel_p)
+        imut full_p = "{ex.dir}/{clean_rel}"
+        if fs.exists(full_p) {
+          try {
+            imut raw = lcode_os.json_parse(read_file(full_p), {})
+            imut lbl = str(get(th, "label", get(th, "id", ex.displayName)))
+            imut ui_t = str(get(th, "uiTheme", "vs-dark"))
+            themes.push(convert_vscode_theme_json("{ex.id}:{lbl}", "{lbl} ({ex.displayName})", ui_t, raw))
+          } catch _ {}
+        }
+      }
+    }
+
+    // Contributed commands
+    if has(c, "commands") and type(c.commands) == "List" {
+      for cm in c.commands {
+        if type(cm) != "Object" { continue }
+        imut cid = str(get(cm, "command", ""))
+        imut ctitle = str(get(cm, "title", cid))
+        imut cat = str(get(cm, "category", ex.displayName))
+        if cid != "" {
+          mut full_title = ctitle
+          if cat != "" and not ctitle.starts_with(cat + ":") {
+            full_title = "{cat}: {ctitle}"
+          }
+          commands.push({
+            command: cid,
+            title: full_title,
+            category: cat,
+            extId: ex.id,
+            keybinding: ""
+          })
+        }
+      }
+    }
+
+    // Contributed snippets
+    if has(c, "snippets") and type(c.snippets) == "List" {
+      for sn in c.snippets {
+        if type(sn) != "Object" { continue }
+        imut sp = str(get(sn, "path", ""))
+        if sp == "" { continue }
+        imut full_sp = "{ex.dir}/{if_trim_dot(sp)}"
+        if fs.exists(full_sp) {
+          try {
+            imut sjson = lcode_os.json_parse(read_file(full_sp), {})
+            if type(sjson) == "Object" {
+              for sname, sdef in sjson {
+                if type(sdef) == "Object" {
+                  snippets.push({
+                    name: sname,
+                    language: str(get(sn, "language", "")),
+                    prefix: get(sdef, "prefix", sname),
+                    body: get(sdef, "body", []),
+                    description: str(get(sdef, "description", ""))
+                  })
+                }
+              }
+            }
+          } catch _ {}
+        }
+      }
+    }
+  }
+
+  return {
+    themes: themes,
+    commands: commands,
+    snippets: snippets,
+    activityContainers: activity_containers,
+    secondaryContainers: secondary_containers,
+    builtinViews: builtin_views,
+    customEditors: custom_editors
+  }
+}
+
+fn install_vsix_file(vsix_path: str): Object {
+  if not fs.exists(vsix_path) {
+    return {ok: false, error: "VSIX file not found: {vsix_path}"}
+  }
+  imut tmp_dir = "{lcode_home_dir()}/tmp_vsix_{sys.pid()}"
+  sys.run(["rm", "-rf", tmp_dir])
+  fs.make_dir(tmp_dir)
+  imut ures = sys.run(["unzip", "-q", "-o", vsix_path, "-d", tmp_dir])
+  if ures.code != 0 or not fs.exists("{tmp_dir}/extension/package.json") {
+    sys.run(["rm", "-rf", tmp_dir])
+    return {ok: false, error: "Invalid VSIX archive: {ures.stderr}"}
+  }
+  imut meta = _parse_ext_dir("{tmp_dir}/extension", "lcode", sys.cwd())
+  if not get(meta, "valid", false) {
+    sys.run(["rm", "-rf", tmp_dir])
+    return {ok: false, error: "Cannot parse extension/package.json"}
+  }
+  imut dest = "{lcode_home_dir()}/extensions/{meta.id}-{meta.version}"
+  sys.run(["rm", "-rf", dest])
+  sys.run(["mv", "{tmp_dir}/extension", dest])
+  sys.run(["rm", "-rf", tmp_dir])
+  return {ok: true, id: meta.id, version: meta.version, path: dest}
+}
+
+// Official Visual Studio Marketplace API parser (includes GitHub Copilot Chat, Pylance, C#, Antigravity, etc.!)
+fn _parse_vs_marketplace_items(raw_json: str): List {
+  mut out = []
+  try {
+    imut parsed = lcode_os.json_parse(raw_json, {})
+    imut results = get(parsed, "results", [])
+    if len(results) == 0 { return out }
+    imut exts = get(results[0], "extensions", [])
+    for ex in exts {
+      imut pub_obj = get(ex, "publisher", {})
+      imut ns = str(get(pub_obj, "publisherName", ""))
+      imut pub_disp = str(get(pub_obj, "displayName", ns))
+      imut verif = get(pub_obj, "isDomainVerified", false) == true
+      imut nm = str(get(ex, "extensionName", ""))
+      if ns == "" or nm == "" { continue }
+      imut versions = get(ex, "versions", [])
+      mut ver = "latest"
+      mut icon_url = ""
+      mut dl_url = ""
+      if type(versions) == "List" and len(versions) > 0 {
+        imut v0 = versions[0]
+        ver = str(get(v0, "version", "latest"))
+        for f in get(v0, "files", []) {
+          imut at = str(get(f, "assetType", ""))
+          if at == "Microsoft.VisualStudio.Services.Icons.Default" {
+            icon_url = str(get(f, "source", ""))
+          } else if at == "Microsoft.VisualStudio.Services.VSIXPackage" {
+            dl_url = str(get(f, "source", ""))
+          }
+        }
+      }
+      mut installs = 0
+      mut rating = 0
+      for st in get(ex, "statistics", []) {
+        imut sn = str(get(st, "statisticName", ""))
+        if sn == "install" { installs = get(st, "value", 0) }
+        else if sn == "averagerating" { rating = get(st, "value", 0) }
+      }
+      out.push({
+        id: "{ns}.{nm}",
+        name: nm,
+        displayName: str(get(ex, "displayName", nm)),
+        publisher: pub_disp,
+        publisherId: ns,
+        version: ver,
+        description: str(get(ex, "shortDescription", "")),
+        iconUrl: icon_url,
+        downloadUrl: dl_url,
+        downloadCount: installs,
+        averageRating: rating,
+        verified: verif,
+        marketplace: true
+      })
+    }
+  } catch _ {}
+  return out
+}
+
+fn _query_vs_marketplace(search_text: str, page_size: Number, sort_by: Number): List {
+  mut criteria = [{filterType: 8, value: "Microsoft.VisualStudio.Code"}]
+  if search_text.trim() != "" {
+    criteria.push({filterType: 10, value: search_text.trim()})
+  }
+  imut payload = lcode_os.json_stringify({
+    filters: [{
+      criteria: criteria,
+      pageNumber: 1,
+      pageSize: page_size,
+      sortBy: sort_by,
+      sortOrder: 0
+    }],
+    assetTypes: [],
+    flags: 914
+  })
+  imut res = sys.run([
+    "curl", "-sL", "--max-time", "5", "-X", "POST",
+    "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery",
+    "-H", "Content-Type: application/json",
+    "-H", "Accept: application/json;api-version=3.0-preview.1",
+    "-d", payload
+  ])
+  if res.code != 0 or res.stdout == "" { return [] }
+  return _parse_vs_marketplace_items(res.stdout)
+}
+
+fn _parse_openvsx_items(raw_json: str): List {
+  mut out = []
+  try {
+    imut parsed = lcode_os.json_parse(raw_json, {})
+    for ex in get(parsed, "extensions", []) {
+      imut ns = str(get(ex, "namespace", ""))
+      imut nm = str(get(ex, "name", ""))
+      imut ver = str(get(ex, "version", "latest"))
+      imut files = get(ex, "files", {})
+      out.push({
+        id: "{ns}.{nm}",
+        name: nm,
+        displayName: str(get(ex, "displayName", nm)),
+        publisher: ns,
+        version: ver,
+        description: str(get(ex, "description", "")),
+        iconUrl: str(get(files, "icon", "")),
+        downloadUrl: str(get(files, "download", "")),
+        downloadCount: Number(get(ex, "downloadCount", 0), 0),
+        averageRating: Number(get(ex, "averageRating", 0), 0),
+        verified: Bool(get(ex, "verified", false)),
+        marketplace: true
+      })
+    }
+  } catch _ {}
+  return out
+}
+
+fn search_openvsx_marketplace(query: str): List {
+  if query.trim() == "" { return fetch_popular_marketplace() }
+  // Primary: Official Visual Studio Marketplace (carries GitHub Copilot Chat, Pylance, C#, Antigravity, etc.)
+  imut vs_items = _query_vs_marketplace(query, 22, 0)
+  if len(vs_items) > 0 { return vs_items }
+  // Fallback: Open VSX
+  imut q = query.trim().replace(" ", "%20")
+  imut res = sys.run(["curl", "-sL", "--max-time", "4", "https://open-vsx.org/api/-/search?query={q}&size=18"])
+  if res.code != 0 or res.stdout == "" { return [] }
+  return _parse_openvsx_items(res.stdout)
+}
+
+fn fetch_popular_marketplace(): List {
+  // Primary: Official Visual Studio Marketplace Top Installs (sortBy: 4 = InstallCount)
+  imut vs_items = _query_vs_marketplace("", 24, 4)
+  if len(vs_items) > 0 { return vs_items }
+  // Fallback: Open VSX
+  imut res = sys.run(["curl", "-sL", "--max-time", "4", "https://open-vsx.org/api/-/search?size=20&sortBy=downloadCount&sortOrder=desc"])
+  if res.code != 0 or res.stdout == "" { return [] }
+  return _parse_openvsx_items(res.stdout)
+}
+
+fn install_extension_id_or_vsix(spec: str): Object {
+  if spec.ends_with(".vsix") or fs.exists(spec) {
+    return install_vsix_file(spec)
+  }
+  imut parts = spec.split(".")
+  if len(parts) < 2 {
+    return {ok: false, error: "Expected publisher.extension or path/to/file.vsix"}
+  }
+  imut ns = parts[0]
+  imut nm = parts.slice(1).join(".")
+
+  // Try Official VS Marketplace first, then Open VSX
+  mut dl_url = ""
+  imut vs_matches = _query_vs_marketplace(spec, 5, 0)
+  for m in vs_matches {
+    if m.id.lower() == spec.lower() and get(m, "downloadUrl", "") != "" {
+      dl_url = m.downloadUrl
+    }
+  }
+  if dl_url == "" {
+    imut meta_res = sys.run(["curl", "-sL", "--max-time", "6", "https://open-vsx.org/api/{ns}/{nm}"])
+    if meta_res.code == 0 and meta_res.stdout != "" {
+      imut meta = lcode_os.json_parse(meta_res.stdout, {})
+      imut files = get(meta, "files", {})
+      dl_url = str(get(files, "download", ""))
+    }
+  }
+  if dl_url == "" {
+    return {ok: false, error: "Extension {spec} VSIX download not available"}
+  }
+  imut tmp_vsix = "{lcode_home_dir()}/dl_{ns}_{nm}.vsix"
+  imut dl = sys.run(["curl", "-sL", "--compressed", "--max-time", "30", "-o", tmp_vsix, dl_url])
+  if dl.code != 0 {
+    return {ok: false, error: "Failed downloading VSIX from {dl_url}"}
+  }
+  imut inst = install_vsix_file(tmp_vsix)
+  if fs.exists(tmp_vsix) { fs.remove_file(tmp_vsix) }
+  return inst
+}
+
+fn uninstall_extension_by_id(ext_id: str): Object {
+  imut root = "{lcode_home_dir()}/extensions"
+  mut removed = false
+  if fs.exists(root) and fs.is_dir(root) {
+    for d in fs.list_dir(root) {
+      if d.starts_with(ext_id + "-") or d == ext_id {
+        sys.run(["rm", "-rf", "{root}/{d}"])
+        removed = true
+      }
+    }
+  }
+  return {ok: removed, id: ext_id}
+}

@@ -1,0 +1,1132 @@
+// server.lube - Non-blocking HTTP + RFC-6455 WebSocket Server & Hot-Reload Watcher
+import fs
+import net
+import sys
+import lcode_os
+
+fn content_type_for(path: str): str {
+  if path.ends_with(".html") { return "text/html; charset=utf-8" }
+  if path.ends_with(".css") { return "text/css; charset=utf-8" }
+  if path.ends_with(".js") or path.ends_with(".mjs") or path.ends_with(".cjs") { return "application/javascript; charset=utf-8" }
+  if path.ends_with(".json") { return "application/json; charset=utf-8" }
+  if path.ends_with(".svg") { return "image/svg+xml" }
+  if path.ends_with(".png") { return "image/png" }
+  if path.ends_with(".jpg") or path.ends_with(".jpeg") { return "image/jpeg" }
+  if path.ends_with(".gif") { return "image/gif" }
+  if path.ends_with(".woff") { return "font/woff" }
+  if path.ends_with(".woff2") { return "font/woff2" }
+  if path.ends_with(".ttf") { return "font/ttf" }
+  if path.ends_with(".wasm") { return "application/wasm" }
+  return "text/plain; charset=utf-8"
+}
+
+fn url_decode_str(s: str): str {
+  mut out = Bytes()
+  imut b = Bytes(s)
+  mut i = 0
+  while i < len(b) {
+    imut c = b[i]
+    if c == 37 and i + 2 < len(b) {
+      imut h1 = b[i + 1]
+      imut h2 = b[i + 2]
+      mut v1 = -1
+      mut v2 = -1
+      if h1 >= 48 and h1 <= 57 { v1 = h1 - 48 }
+      else if h1 >= 65 and h1 <= 70 { v1 = h1 - 55 }
+      else if h1 >= 97 and h1 <= 102 { v1 = h1 - 87 }
+      if h2 >= 48 and h2 <= 57 { v2 = h2 - 48 }
+      else if h2 >= 65 and h2 <= 70 { v2 = h2 - 55 }
+      else if h2 >= 97 and h2 <= 102 { v2 = h2 - 87 }
+      if v1 >= 0 and v2 >= 0 {
+        out.push(v1 * 16 + v2)
+        i += 3
+        continue
+      }
+    } else if c == 43 {
+      out.push(32)
+      i += 1
+      continue
+    }
+    out.push(c)
+    i += 1
+  }
+  return out.decode()
+}
+
+fn send_http_response(sock, status: Number, status_text: str, ctype: str, body) {
+  mut raw_body = Bytes()
+  if type(body) == "Bytes" {
+    raw_body = body
+  } else {
+    raw_body = Bytes(str(body))
+  }
+  imut head = "HTTP/1.1 {status} {status_text}\r\n" +
+              "Content-Type: {ctype}\r\n" +
+              "Content-Length: {len(raw_body)}\r\n" +
+              "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+              "Connection: close\r\n\r\n"
+  sock.send(Bytes(head) + raw_body)
+  sock.close()
+}
+
+fn ws_broadcast(&app, payload: Object) {
+  imut frame = lcode_os.ws_encode(lcode_os.json_stringify(payload))
+  for c in app.clients {
+    if c.is_ws and c.sock.is_open() {
+      c.sock.send(frame)
+    }
+  }
+}
+
+fn ws_send_client(client, payload: Object) {
+  if client.is_ws and client.sock.is_open() {
+    client.sock.send(lcode_os.ws_encode(lcode_os.json_stringify(payload)))
+  }
+}
+
+fn capture_timelapse_frame(&app, label: str): Object {
+  if app.win_id <= 0 {
+    return {ok: false, error: "No native window active"}
+  }
+  imut tdir = "{app.app_dir}/timelapse"
+  if not fs.exists(tdir) { fs.make_dir(tdir) }
+  app.snap_seq += 1
+  imut seq_s = pad_left(str(app.snap_seq), 3, "0")
+  mut clean_lbl = label.replace(" ", "_").replace("/", "_")
+  if clean_lbl == "" { clean_lbl = "step" }
+  imut fname = "frame_{seq_s}_{clean_lbl}.png"
+  imut fpath = "{tdir}/{fname}"
+  imut ok = lcode_os.window_snapshot(app.win_id, fpath, 1920)
+  return {ok: ok, seq: app.snap_seq, file: fpath, name: fname}
+}
+
+fn refresh_extensions_state(&app) {
+  imut exts = scan_installed_extensions(app.workspace)
+  imut contribs = harvest_extension_contributions(exts)
+  app.extensions = exts
+  app.ext_themes = contribs.themes
+  app.ext_commands = contribs.commands
+  app.ext_snippets = contribs.snippets
+  app.ext_activity = contribs.activityContainers
+  app.ext_secondary = contribs.secondaryContainers
+  app.ext_builtin_views = contribs.builtinViews
+  app.ext_custom_editors = contribs.customEditors
+  // NOTE: Do NOT spawn Node Extension Host eagerly here! It spawns lazily on first plugin view/command/LSP use
+  // so cold startup & pure code editing consume 0 MB Node.js RSS.
+}
+
+fn build_init_payload(&app): Object {
+  if get(app, "exts_loaded", true) and (len(get(app, "extensions", [])) == 0 or not has(app, "ext_activity")) {
+    refresh_extensions_state(&app)
+  }
+  imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
+  imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
+
+  // Pre-hydrate initial CLI file opens so the first WebSocket frame mounts the code editor ready to edit immediately
+  mut initial_buffers = {}
+  mut git_info = {isRepo: false, branch: "main", ahead: 0, behind: 0, staged: [], unstaged: [], untracked: []}
+  if get(app, "exts_loaded", true) or len(app.pending_opens) == 0 {
+    git_info = git_status(app.workspace)
+  }
+  for req in app.pending_opens {
+    if get(req, "kind", "") == "file" {
+      mut rel_p = str(get(req, "path", ""))
+      if rel_p.starts_with(app.workspace + "/") {
+        rel_p = rel_p.slice(len(app.workspace) + 1)
+      }
+      if rel_p != "" {
+        initial_buffers[rel_p] = read_workspace_file(app.workspace, rel_p)
+      }
+    }
+  }
+
+  mut ws_name = app.workspace.split("/")[-1]
+  if ws_name == "" { ws_name = app.workspace }
+
+  return {
+    type: "init",
+    version: LCODE_VERSION,
+    workspace: app.workspace,
+    workspaceName: ws_name,
+    settings: app.settings,
+    keybindings: app.keybindings,
+    recent: load_recent_workspaces(),
+    theme: theme,
+    themes: get_builtin_themes() + get(app, "ext_themes", []),
+    menus: build_native_menus(),
+    commands: get_all_commands() + get(app, "ext_commands", []),
+    snippets: get(app, "ext_snippets", []),
+    tree: list_directory_tree(app.workspace, "", 2),
+    git: git_info,
+    extensions: get(app, "extensions", []),
+    activityContainers: get(app, "ext_activity", []),
+    secondaryContainers: get(app, "ext_secondary", []),
+    builtinViews: get(app, "ext_builtin_views", []),
+    customEditors: get(app, "ext_custom_editors", []),
+    hotCount: app.hot_count,
+    openRequests: app.pending_opens,
+    initialBuffers: initial_buffers
+  }
+}
+
+fn write_server_lock(port: Number, workspace: str) {
+  imut info = {
+    pid: sys.pid(),
+    port: port,
+    workspace: workspace,
+    startedAt: time()
+  }
+  write_file("{lcode_home_dir()}/server.json", lcode_os.json_stringify(info, true) + "\n")
+}
+
+fn switch_workspace(&app, raw_path: str): Object {
+  mut candidate = raw_path.trim()
+  if candidate == "" {
+    return {ok: false, error: "Empty folder path"}
+  }
+  if candidate == "~" {
+    candidate = sys.env("HOME", candidate)
+  } else if candidate.starts_with("~/") {
+    imut home = sys.env("HOME", "")
+    if home != "" { candidate = home + candidate.slice(1) }
+  }
+  if not fs.exists(candidate) {
+    return {ok: false, error: "Folder does not exist: {candidate}"}
+  }
+  mut real_p = sys.realpath(candidate)
+  if real_p == "" { real_p = candidate }
+  if not fs.is_dir(real_p) {
+    return {ok: false, error: "Path is not a folder: {real_p}"}
+  }
+
+  app.workspace = real_p
+  app.pending_opens = []
+  if real_p != "/" { add_recent_workspace(real_p) }
+  write_server_lock(app.port, real_p)
+
+  // Close old workspace PTY terminals so new terminals spawn inside the newly opened folder
+  for tid in keys(app.terminals) {
+    try { app.terminals[tid].pty.close() } catch _ {}
+    delete(&app.terminals, tid)
+  }
+
+  // Terminate any old workspace-bound lazy Extension Host so plugins re-spawn cleanly for the new folder
+  if has(app, "ext_host_sock") {
+    try { app.ext_host_sock.close() } catch _ {}
+    delete(&app, "ext_host_sock")
+  }
+  if has(app, "ext_host_proc") {
+    try { app.ext_host_proc.kill() } catch _ {}
+    delete(&app, "ext_host_proc")
+  }
+  app.ext_host_bytes = Bytes()
+  app.ext_host_pending = str[]
+  app.ext_rpc_waiters = {}
+  app.webview_docs = {}
+
+  if get(app, "exts_loaded", true) {
+    refresh_extensions_state(&app)
+  }
+
+  mut ws_name = real_p.split("/")[-1]
+  if ws_name == "" { ws_name = real_p }
+  if app.win_id > 0 {
+    lcode_os.window_set_title(app.win_id, "{ws_name} — Lube Code")
+    lcode_os.window_action(app.win_id, "focus")
+  }
+
+  ws_broadcast(&app, build_init_payload(&app))
+  return {ok: true, workspace: real_p, workspaceName: ws_name}
+}
+
+fn handle_ws_rpc(&app, client, msg: Object) {
+  imut req_id = get(msg, "id", 0)
+  imut method = get(msg, "method", "")
+  imut params = get(msg, "params", {})
+
+  if method == "workbench.init" {
+    ws_send_client(client, {id: req_id, result: build_init_payload(&app)})
+    app.pending_opens = []
+    return
+  }
+  if method == "bench.readyToEdit" {
+    if get(app, "ready_to_edit_ms", 0.0) <= 0.0 and has(app, "boot_t0") {
+      app.ready_to_edit_ms = (now() - app.boot_t0) * 1000.0
+    }
+    ws_send_client(client, {id: req_id, result: {ok: true, readyToEditMs: get(app, "ready_to_edit_ms", 0.0)}})
+    return
+  }
+  if method == "webview.resolve" {
+    imut ext_id = str(get(params, "extId", ""))
+    imut view_id = str(get(params, "viewId", ""))
+    imut target_ex = find_extension_by_id(&app, ext_id)
+    if not get(target_ex, "valid", false) or get(target_ex, "main", "") == "" {
+      ws_send_client(client, {id: req_id, result: {ok: false, error: "Extension has no main entrypoint"}})
+      return
+    }
+    imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
+    imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
+    // Always mint a fresh WebviewView instance on initial iframe creation / reload so one-time bootstrap tokens (#t=...) connect in <300ms!
+    ext_host_request(&app, client, req_id, "resolveWebview", {
+      extId: target_ex.id,
+      dir: target_ex.dir,
+      main: target_ex.main,
+      viewId: view_id,
+      force: true,
+      isDark: theme.isDark,
+      themeColors: theme.colors
+    })
+    return
+  }
+  if method == "webview.message" {
+    ext_host_send(&app, "webviewMessage", {
+      viewId: get(params, "viewId", ""),
+      payload: get(params, "payload", {})
+    })
+    ws_send_client(client, {id: req_id, result: {ok: true}})
+    return
+  }
+  if method == "tree.children" {
+    imut ext_id = str(get(params, "extId", ""))
+    imut view_id = str(get(params, "viewId", ""))
+    imut node_id = str(get(params, "nodeId", ""))
+    imut target_ex = find_extension_by_id(&app, ext_id)
+    if not get(target_ex, "valid", false) or get(target_ex, "main", "") == "" {
+      ws_send_client(client, {id: req_id, result: {ok: false, hasProvider: false, items: []}})
+      return
+    }
+    ext_host_request(&app, client, req_id, "treeChildren", {
+      extId: target_ex.id,
+      dir: target_ex.dir,
+      main: target_ex.main,
+      viewId: view_id,
+      nodeId: node_id
+    })
+    return
+  }
+  if method == "customEditor.open" {
+    imut ext_id = str(get(params, "extId", ""))
+    imut view_type = str(get(params, "viewType", ""))
+    imut file_path = str(get(params, "filePath", ""))
+    imut target_ex = find_extension_by_id(&app, ext_id)
+    if not get(target_ex, "valid", false) or get(target_ex, "main", "") == "" {
+      ws_send_client(client, {id: req_id, result: {ok: false, error: "Extension has no main entrypoint"}})
+      return
+    }
+    imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
+    imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
+    ext_host_request(&app, client, req_id, "openCustomEditor", {
+      extId: target_ex.id,
+      dir: target_ex.dir,
+      main: target_ex.main,
+      viewType: view_type,
+      filePath: file_path,
+      isDark: theme.isDark,
+      themeColors: theme.colors
+    })
+    return
+  }
+  if method == "ext.uiResponse" {
+    ext_host_send(&app, "uiResponse", {
+      reqId: get(params, "reqId", ""),
+      value: get(params, "value", false)
+    })
+    ws_send_client(client, {id: req_id, result: {ok: true}})
+    return
+  }
+  if method == "ext.activateStartup" {
+    ensure_ext_host(&app)
+    ws_send_client(client, {id: req_id, result: {ok: true}})
+    return
+  }
+  if method == "ext.docSync" {
+    imut lang_id = str(get(params, "langId", ""))
+    imut matching_exts = find_extensions_for_language(&app, lang_id)
+    if len(matching_exts) > 0 or has(app, "ext_host_proc") {
+      imut kind = str(get(params, "kind", "docOpen"))
+      ext_host_send(&app, kind, {
+        file: get(params, "file", ""),
+        langId: lang_id,
+        content: get(params, "content", ""),
+        activateExts: matching_exts
+      })
+    }
+    ws_send_client(client, {id: req_id, result: {ok: true}})
+    return
+  }
+  if method == "ext.hover" or method == "ext.complete" or method == "ext.definition" {
+    imut sub_m = method.slice(4)
+    ext_host_request(&app, client, req_id, sub_m, params)
+    return
+  }
+  if method == "fs.tree" {
+    imut rel = get(params, "path", "")
+    imut depth = get(params, "depth", 2)
+    ws_send_client(client, {id: req_id, result: list_directory_tree(app.workspace, rel, depth)})
+    return
+  }
+  if method == "fs.read" {
+    imut p = get(params, "path", "")
+    imut res = read_workspace_file(app.workspace, p)
+    ws_send_client(client, {id: req_id, result: res})
+    if get(res, "ok", false) and p.ends_with(".lube") {
+      imut diags = check_lube_diagnostics(res.fullPath, app.workspace)
+      ws_send_client(client, {type: "diagnostics", file: p, fullPath: res.fullPath, items: diags})
+    }
+    return
+  }
+  if method == "fs.write" {
+    imut p = get(params, "path", "")
+    imut content = get(params, "content", "")
+    imut res = write_workspace_file(app.workspace, p, content)
+    ws_send_client(client, {id: req_id, result: res})
+    if get(res, "ok", false) and p.ends_with(".lube") {
+      imut diags = check_lube_diagnostics(res.fullPath, app.workspace)
+      ws_broadcast(&app, {type: "diagnostics", file: p, fullPath: res.fullPath, items: diags})
+    }
+    return
+  }
+  if method == "fs.files" {
+    ws_send_client(client, {id: req_id, result: lcode_os.workspace_files(app.workspace, 20000)})
+    return
+  }
+  if method == "fs.search" {
+    imut q = get(params, "query", "")
+    ws_send_client(client, {id: req_id, result: lcode_os.workspace_search(app.workspace, q, params)})
+    return
+  }
+  if method == "fs.replaceAll" {
+    imut q = get(params, "query", "")
+    imut rep = get(params, "replacement", "")
+    ws_send_client(client, {id: req_id, result: replace_in_workspace(app.workspace, q, rep, params)})
+    return
+  }
+  if method == "fs.create" {
+    imut p = resolve_workspace_path(app.workspace, get(params, "path", ""))
+    imut is_d = get(params, "isDir", false)
+    if is_d { fs.make_dir(p) } else { write_file(p, get(params, "content", "")) }
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 2)}})
+    return
+  }
+  if method == "fs.delete" {
+    imut p = resolve_workspace_path(app.workspace, get(params, "path", ""))
+    if fs.exists(p) {
+      if fs.is_dir(p) { sys.run(["rm", "-rf", p]) } else { fs.remove_file(p) }
+    }
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 2)}})
+    return
+  }
+  if method == "fs.rename" {
+    imut from_p = resolve_workspace_path(app.workspace, get(params, "from", ""))
+    imut to_p = resolve_workspace_path(app.workspace, get(params, "to", ""))
+    fs.rename_file(from_p, to_p)
+    ws_send_client(client, {id: req_id, result: {ok: true, tree: list_directory_tree(app.workspace, "", 2)}})
+    return
+  }
+  if method == "git.status" {
+    ws_send_client(client, {id: req_id, result: git_status(app.workspace)})
+    return
+  }
+  if method == "git.diff" {
+    ws_send_client(client, {id: req_id, result: git_diff_file(app.workspace, get(params, "file", ""), get(params, "staged", false))})
+    return
+  }
+  if method == "git.gutter" {
+    ws_send_client(client, {id: req_id, result: git_gutter_annotations(app.workspace, get(params, "file", ""))})
+    return
+  }
+  if method == "git.stage" {
+    ws_send_client(client, {id: req_id, result: git_stage(app.workspace, get(params, "files", []))})
+    return
+  }
+  if method == "git.stageAll" {
+    ws_send_client(client, {id: req_id, result: git_stage_all(app.workspace)})
+    return
+  }
+  if method == "git.unstage" {
+    ws_send_client(client, {id: req_id, result: git_unstage(app.workspace, get(params, "files", []))})
+    return
+  }
+  if method == "git.unstageAll" {
+    ws_send_client(client, {id: req_id, result: git_unstage_all(app.workspace)})
+    return
+  }
+  if method == "git.discard" {
+    ws_send_client(client, {id: req_id, result: git_discard(app.workspace, get(params, "file", ""))})
+    return
+  }
+  if method == "git.commit" {
+    ws_send_client(client, {id: req_id, result: git_commit(app.workspace, get(params, "message", ""), get(params, "amend", false))})
+    return
+  }
+  if method == "git.branches" {
+    ws_send_client(client, {id: req_id, result: git_branches(app.workspace)})
+    return
+  }
+  if method == "git.checkout" {
+    ws_send_client(client, {id: req_id, result: git_checkout(app.workspace, get(params, "branch", ""), get(params, "create", false))})
+    return
+  }
+  if method == "git.log" {
+    ws_send_client(client, {id: req_id, result: git_log(app.workspace, get(params, "limit", 40))})
+    return
+  }
+  if method == "git.init" {
+    ws_send_client(client, {id: req_id, result: git_init(app.workspace)})
+    return
+  }
+  if method == "term.create" {
+    imut cols = get(params, "cols", 100)
+    imut rows = get(params, "rows", 24)
+    imut title = get(params, "title", "")
+    imut tinfo = create_terminal_session(&app, app.workspace, cols, rows, title)
+    ws_send_client(client, {id: req_id, result: tinfo})
+    return
+  }
+  if method == "term.input" {
+    imut tid = get(params, "id", "")
+    imut data = get(params, "data", "")
+    if has(app.terminals, tid) {
+      app.terminals[tid].pty.write(data)
+    }
+    return
+  }
+  if method == "term.resize" {
+    imut tid = get(params, "id", "")
+    imut cols = get(params, "cols", 100)
+    imut rows = get(params, "rows", 24)
+    if has(app.terminals, tid) {
+      app.terminals[tid].pty.resize(cols, rows)
+    }
+    return
+  }
+  if method == "term.close" {
+    imut tid = get(params, "id", "")
+    if has(app.terminals, tid) {
+      app.terminals[tid].pty.close()
+      delete(&app.terminals, tid)
+    }
+    ws_send_client(client, {id: req_id, result: {ok: true}})
+    return
+  }
+  if method == "tasks.list" {
+    ws_send_client(client, {id: req_id, result: discover_workspace_tasks(app.workspace)})
+    return
+  }
+  if method == "debug.start" {
+    imut fp = get(params, "file", "")
+    imut bps = get(params, "breakpoints", [])
+    imut st = debug_start(&app, fp, bps)
+    ws_broadcast(&app, {type: "debug_state", state: st})
+    ws_send_client(client, {id: req_id, result: st})
+    return
+  }
+  if method == "debug.step" {
+    imut act = get(params, "action", "stepOver")
+    imut st = debug_command(&app, act)
+    ws_send_client(client, {id: req_id, result: st})
+    return
+  }
+  if method == "debug.stop" {
+    imut st = debug_stop(&app)
+    ws_broadcast(&app, {type: "debug_state", state: st})
+    ws_send_client(client, {id: req_id, result: st})
+    return
+  }
+  if method == "debug.eval" {
+    imut expr = get(params, "expr", "")
+    ws_send_client(client, {id: req_id, result: debug_eval_expr(&app, expr)})
+    return
+  }
+  if method == "theme.set" {
+    imut tid = get(params, "id", "Default Dark Modern")
+    app.settings["workbench.colorTheme"] = tid
+    save_user_settings(app.settings)
+    imut theme = resolve_theme(tid, get(app, "ext_themes", []))
+    if app.win_id > 0 {
+      lcode_os.window_set_appearance(app.win_id, get(theme, "isDark", true))
+    }
+    ws_broadcast(&app, {type: "theme_changed", theme: theme})
+    ws_send_client(client, {id: req_id, result: theme})
+    return
+  }
+  if method == "settings.update" {
+    imut key = get(params, "key", "")
+    if key != "" and has(params, "value") {
+      app.settings[key] = params["value"]
+      save_user_settings(app.settings)
+    }
+    ws_broadcast(&app, {type: "settings_changed", settings: app.settings})
+    ws_send_client(client, {id: req_id, result: app.settings})
+    return
+  }
+  if method == "clipboard.get" {
+    ws_send_client(client, {id: req_id, result: lcode_os.clipboard_get()})
+    return
+  }
+  if method == "clipboard.set" {
+    ws_send_client(client, {id: req_id, result: lcode_os.clipboard_set(get(params, "text", ""))})
+    return
+  }
+  if method == "window.setTitle" {
+    imut t = get(params, "title", "Lube Code")
+    if app.win_id > 0 { lcode_os.window_set_title(app.win_id, t) }
+    ws_send_client(client, {id: req_id, result: true})
+    return
+  }
+  if method == "dialog.openFolder" {
+    imut picked = lcode_os.dialog_open({title: "Open Folder", files: false, folders: true, multiple: false, defaultPath: app.workspace})
+    if len(picked) > 0 {
+      imut sw = switch_workspace(&app, picked[0])
+      ws_send_client(client, {id: req_id, result: {ok: get(sw, "ok", false), picked: picked, workspace: app.workspace}})
+      return
+    }
+    ws_send_client(client, {id: req_id, result: {ok: false, picked: []}})
+    return
+  }
+  if method == "dialog.openFile" {
+    imut picked = lcode_os.dialog_open({title: "Open", files: true, folders: true, multiple: true, defaultPath: app.workspace})
+    if len(picked) == 1 and fs.exists(picked[0]) and fs.is_dir(picked[0]) {
+      imut sw = switch_workspace(&app, picked[0])
+      ws_send_client(client, {id: req_id, result: {kind: "folder", ok: get(sw, "ok", false), workspace: app.workspace, files: []}})
+      return
+    }
+    mut files_only = str[]
+    mut first_dir = ""
+    for p in picked {
+      if fs.exists(p) and fs.is_dir(p) {
+        if first_dir == "" { first_dir = p }
+      } else {
+        files_only.push(p)
+      }
+    }
+    if first_dir != "" and len(files_only) == 0 {
+      imut sw = switch_workspace(&app, first_dir)
+      ws_send_client(client, {id: req_id, result: {kind: "folder", ok: get(sw, "ok", false), workspace: app.workspace, files: []}})
+      return
+    }
+    ws_send_client(client, {id: req_id, result: {kind: "files", files: files_only}})
+    return
+  }
+  if method == "workspace.switch" {
+    imut p = str(get(params, "path", ""))
+    imut sw = switch_workspace(&app, p)
+    ws_send_client(client, {id: req_id, result: sw})
+    return
+  }
+  if method == "ext.list" {
+    refresh_extensions_state(&app)
+    ws_send_client(client, {id: req_id, result: app.extensions})
+    return
+  }
+  if method == "ext.popular" {
+    if len(get(app, "popular_extensions", [])) == 0 {
+      app.popular_extensions = fetch_popular_marketplace()
+    }
+    ws_send_client(client, {id: req_id, result: get(app, "popular_extensions", [])})
+    return
+  }
+  if method == "ext.readme" {
+    imut eid = get(params, "id", "")
+    mut txt = ""
+    for ex in get(app, "extensions", []) {
+      if ex.id == eid and get(ex, "readmePath", "") != "" and fs.exists(ex.readmePath) {
+        try { txt = read_file(ex.readmePath) } catch _ {}
+      }
+    }
+    ws_send_client(client, {id: req_id, result: {id: eid, readme: txt}})
+    return
+  }
+  if method == "ext.searchMarketplace" {
+    ws_send_client(client, {id: req_id, result: search_openvsx_marketplace(get(params, "query", ""))})
+    return
+  }
+  if method == "ext.install" {
+    imut spec = get(params, "id", "")
+    imut r = install_extension_id_or_vsix(spec)
+    if get(r, "ok", false) { refresh_extensions_state(&app) }
+    ws_send_client(client, {id: req_id, result: {ok: get(r, "ok", false), info: r, extensions: app.extensions}})
+    return
+  }
+  if method == "ext.installVsixDialog" {
+    imut picked = lcode_os.dialog_open({title: "Install from VSIX", files: true, folders: false, multiple: false, defaultPath: app.workspace})
+    if len(picked) > 0 {
+      imut r = install_vsix_file(picked[0])
+      if get(r, "ok", false) { refresh_extensions_state(&app) }
+      ws_send_client(client, {id: req_id, result: {ok: get(r, "ok", false), info: r, extensions: app.extensions}})
+      return
+    }
+    ws_send_client(client, {id: req_id, result: {ok: false}})
+    return
+  }
+  if method == "copilot.sessions" {
+    ws_send_client(client, {id: req_id, result: copilot_list_sessions(&app)})
+    return
+  }
+  if method == "copilot.sessionTurns" {
+    ws_send_client(client, {id: req_id, result: copilot_get_session(&app, str(get(params, "sessionId", "")))})
+    return
+  }
+  if method == "copilot.chatStream" {
+    copilot_start_stream(&app, client, req_id, params)
+    return
+  }
+  if method == "copilot.cancelStream" {
+    ws_send_client(client, {id: req_id, result: copilot_cancel_stream(&app, str(get(params, "streamId", "")))})
+    return
+  }
+  if method == "cli.installPath" {
+    mut bin_src = "{app.app_dir}/lcode"
+    if fs.exists("/Applications/Lube Code.app/Contents/Resources/app/bin/lcode") {
+      bin_src = "/Applications/Lube Code.app/Contents/Resources/app/bin/lcode"
+    }
+    mut installed = str[]
+    imut home = sys.env("HOME", "")
+    for target_dir in ["/opt/homebrew/bin", "{home}/.local/bin"] {
+      if target_dir != "" and target_dir != "/.local/bin" {
+        if not fs.exists(target_dir) {
+          try { fs.make_dir(target_dir) } catch _ {}
+        }
+        imut link_p = "{target_dir}/lcode"
+        imut r = sys.run(["ln", "-sf", bin_src, link_p])
+        if r.code == 0 { installed.push(link_p) }
+      }
+    }
+    ws_send_client(client, {id: req_id, result: {ok: len(installed) > 0, paths: installed, source: bin_src}})
+    return
+  }
+  if method == "cli.uninstallPath" {
+    mut removed = str[]
+    imut home = sys.env("HOME", "")
+    for link_p in ["/opt/homebrew/bin/lcode", "{home}/.local/bin/lcode"] {
+      if fs.exists(link_p) {
+        try {
+          fs.remove_file(link_p)
+          removed.push(link_p)
+        } catch _ {}
+      }
+    }
+    ws_send_client(client, {id: req_id, result: {ok: true, removed: removed}})
+    return
+  }
+  if method == "command.exec" {
+    imut cmd = str(get(params, "command", ""))
+    imut ext_id = str(get(params, "extId", ""))
+    mut target_ex = find_extension_by_id(&app, ext_id)
+    if not get(target_ex, "valid", false) {
+      for cm in get(app, "ext_commands", []) {
+        if cm.command == cmd {
+          target_ex = find_extension_by_id(&app, str(get(cm, "extId", "")))
+          break
+        }
+      }
+    }
+    ext_host_request(&app, client, req_id, "execCommand", {
+      command: cmd,
+      extId: get(target_ex, "id", ""),
+      dir: get(target_ex, "dir", ""),
+      main: get(target_ex, "main", ""),
+      args: get(params, "args", []),
+      argToken: get(params, "argToken", "")
+    })
+    return
+  }
+
+  ws_send_client(client, {id: req_id, error: "Unknown RPC method: {method}"})
+}
+
+fn handle_http_request(&app, &client, raw_head: str, rest_bytes: Bytes) {
+  imut lines = raw_head.split("\r\n")
+  if len(lines) == 0 {
+    client.sock.close()
+    return
+  }
+  imut req_parts = lines[0].split(" ")
+  if len(req_parts) < 2 {
+    client.sock.close()
+    return
+  }
+  imut method = req_parts[0]
+  imut full_url = req_parts[1]
+  imut url_path = full_url.split("?")[0]
+
+  mut headers = {}
+  for i in 1..len(lines) {
+    imut ln = lines[i]
+    imut colon = ln.index_of(":")
+    if colon > 0 {
+      imut hk = ln.slice(0, colon).trim().lower()
+      imut hv = ln.slice(colon + 1).trim()
+      headers[hk] = hv
+    }
+  }
+
+  // Extension Host non-blocking TCP IPC upgrade
+  if url_path == "/exthost" {
+    app.ext_host_sock = client.sock
+    app.ext_host_bytes = rest_bytes
+    client.is_exthost = true
+    return
+  }
+
+  // WebSocket Upgrade
+  if get(headers, "upgrade", "").lower() == "websocket" {
+    imut ws_key = get(headers, "sec-websocket-key", "")
+    if ws_key == "" {
+      send_http_response(client.sock, 400, "Bad Request", "text/plain", "Missing Sec-WebSocket-Key")
+      return
+    }
+    imut accept = lcode_os.ws_accept_key(ws_key)
+    imut resp = "HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    client.sock.send(resp)
+    client.is_ws = true
+    client.buf = rest_bytes
+    return
+  }
+
+  // UI automation / live demo driver endpoint for timelapse
+  if url_path == "/api/eval" {
+    if len(rest_bytes) > 0 and app.win_id > 0 {
+      lcode_os.window_eval(app.win_id, rest_bytes.decode())
+    }
+    send_http_response(client.sock, 200, "OK", "application/json", '{"ok":true}')
+    return
+  }
+
+  // Extension real icon endpoint: GET /api/ext-icon?id=publisher.name
+  if url_path == "/api/ext-icon" {
+    mut want_id = ""
+    if "?" in full_url {
+      for kv in full_url.split("?")[1].split("&") {
+        if kv.starts_with("id=") { want_id = kv.slice(3).replace("%40", "@").replace("%2F", "/") }
+      }
+    }
+    for ex in get(app, "extensions", []) {
+      if ex.id == want_id and get(ex, "hasIcon", false) and fs.exists(ex.iconPath) {
+        send_http_response(client.sock, 200, "OK", content_type_for(ex.iconPath), fs.read_bytes(ex.iconPath))
+        return
+      }
+    }
+    send_http_response(client.sock, 404, "Not Found", "text/plain", "No icon")
+    return
+  }
+
+  // Live Extension Webview Document endpoint: GET /api/webview-doc?viewId=antigravity.panel
+  if url_path == "/api/webview-doc" {
+    mut vid = ""
+    if "?" in full_url {
+      for kv in full_url.split("?")[1].split("&") {
+        if kv.starts_with("viewId=") { vid = url_decode_str(kv.slice(7)) }
+      }
+    }
+    if has(app, "webview_docs") and has(app.webview_docs, vid) {
+      send_http_response(client.sock, 200, "OK", "text/html; charset=utf-8", app.webview_docs[vid].html)
+      return
+    }
+    send_http_response(client.sock, 200, "OK", "text/html; charset=utf-8", "<html><body style='background:transparent'></body></html>")
+    return
+  }
+
+  // Live Extension Webview local file asset endpoint: GET /api/ext-webview-file?path=/abs/path
+  if url_path == "/api/ext-webview-file" {
+    mut fpath = ""
+    if "?" in full_url {
+      for kv in full_url.split("?")[1].split("&") {
+        if kv.starts_with("path=") { fpath = url_decode_str(kv.slice(5)) }
+      }
+    }
+    if fpath != "" and not (".." in fpath) and fs.exists(fpath) and not fs.is_dir(fpath) {
+      send_http_response(client.sock, 200, "OK", content_type_for(fpath), fs.read_bytes(fpath))
+      return
+    }
+    send_http_response(client.sock, 404, "Not Found", "text/plain", "Webview asset not found")
+    return
+  }
+
+  // Extension asset endpoint: GET /api/ext-asset?id=publisher.name&path=rel/path.png
+  if url_path == "/api/ext-asset" {
+    mut want_id = ""
+    mut rel_asset = ""
+    if "?" in full_url {
+      for kv in full_url.split("?")[1].split("&") {
+        if kv.starts_with("id=") { want_id = kv.slice(3).replace("%40", "@").replace("%2F", "/") }
+        else if kv.starts_with("path=") { rel_asset = kv.slice(5).replace("%2F", "/") }
+      }
+    }
+    if not (".." in rel_asset) and rel_asset != "" {
+      for ex in get(app, "extensions", []) {
+        if ex.id == want_id {
+          imut full_a = "{ex.dir}/{rel_asset}"
+          if fs.exists(full_a) and not fs.is_dir(full_a) {
+            send_http_response(client.sock, 200, "OK", content_type_for(full_a), fs.read_bytes(full_a))
+            return
+          }
+        }
+      }
+    }
+    send_http_response(client.sock, 404, "Not Found", "text/plain", "No asset")
+    return
+  }
+
+  // Timelapse Snapshot Endpoint
+  if url_path == "/api/snapshot" {
+    mut label = "milestone"
+    if "?" in full_url {
+      imut qpart = full_url.split("?")[1]
+      for kv in qpart.split("&") {
+        if kv.starts_with("label=") { label = kv.slice(6) }
+      }
+    }
+    if len(rest_bytes) > 0 {
+      try {
+        imut jb = lcode_os.json_parse(rest_bytes.decode(), {})
+        if has(jb, "label") { label = str(jb.label) }
+      } catch _ {}
+    }
+    imut snap = capture_timelapse_frame(&app, label)
+    send_http_response(client.sock, 200, "OK", "application/json", lcode_os.json_stringify(snap))
+    return
+  }
+
+  // CLI IPC Endpoint (e.g. `lcode -r file.lube`, `lcode -g file:line:col`, `lcode -d a b`)
+  if url_path == "/api/ipc" {
+    mut body_obj = {}
+    if len(rest_bytes) > 0 {
+      try { body_obj = lcode_os.json_parse(rest_bytes.decode(), {}) } catch _ {}
+    }
+    imut act = get(body_obj, "action", "")
+    if act == "status" {
+      imut st = {
+        version: LCODE_VERSION,
+        pid: sys.pid(),
+        port: app.port,
+        workspace: app.workspace,
+        terminals: len(keys(app.terminals)),
+        clients: len(app.clients),
+        extensions: len(get(app, "extensions", [])),
+        extsLoaded: get(app, "exts_loaded", true),
+        windowOpenMs: get(app, "window_open_ms", 0.0),
+        readyToEditMs: get(app, "ready_to_edit_ms", 0.0),
+        hotReloads: app.hot_count
+      }
+      send_http_response(client.sock, 200, "OK", "application/json", lcode_os.json_stringify(st, true))
+      return
+    }
+    if act == "quit" {
+      app.running = false
+      send_http_response(client.sock, 200, "OK", "application/json", lcode_os.json_stringify({ok: true}))
+      return
+    }
+    if act == "open" {
+      imut raw_paths = get(body_obj, "paths", [])
+      imut is_goto = get(body_obj, "goto", false)
+      mut file_paths = str[]
+      mut switched_dir = ""
+      if not is_goto {
+        for rp in raw_paths {
+          imut sp = str(rp)
+          if sp != "" and fs.exists(sp) and fs.is_dir(sp) {
+            if switched_dir == "" {
+              switched_dir = sp
+              switch_workspace(&app, sp)
+            }
+          } else if sp != "" {
+            file_paths.push(sp)
+          }
+        }
+      } else {
+        for rp in raw_paths { file_paths.push(str(rp)) }
+      }
+      imut add_dirs = get(body_obj, "addFolders", [])
+      if switched_dir == "" and len(add_dirs) > 0 {
+        imut ad0 = str(add_dirs[0])
+        if ad0 != "" and fs.exists(ad0) and fs.is_dir(ad0) {
+          switched_dir = ad0
+          switch_workspace(&app, ad0)
+        }
+      }
+      if len(file_paths) > 0 or len(get(body_obj, "diff", [])) == 2 or str(get(body_obj, "stdinText", "")) != "" {
+        ws_broadcast(&app, {
+          type: "cli_open",
+          payload: {
+            goto: is_goto,
+            paths: file_paths,
+            diff: get(body_obj, "diff", []),
+            stdinText: get(body_obj, "stdinText", "")
+          }
+        })
+      }
+      if app.win_id > 0 { lcode_os.window_action(app.win_id, "focus") }
+      send_http_response(client.sock, 200, "OK", "application/json", lcode_os.json_stringify({ok: true, workspace: app.workspace}))
+      return
+    }
+    send_http_response(client.sock, 200, "OK", "application/json", lcode_os.json_stringify({ok: true}))
+    return
+  }
+
+  // Serve UI static assets directly from app_dir/ui
+  mut rel_ui = url_path
+  if rel_ui == "/" { rel_ui = "/index.html" }
+  if ".." in rel_ui {
+    send_http_response(client.sock, 403, "Forbidden", "text/plain", "Forbidden")
+    return
+  }
+  imut disk_path = "{app.app_dir}/ui{rel_ui}"
+  if fs.exists(disk_path) and not fs.is_dir(disk_path) {
+    send_http_response(client.sock, 200, "OK", content_type_for(disk_path), fs.read_bytes(disk_path))
+    return
+  }
+  send_http_response(client.sock, 404, "Not Found", "text/plain", "Not found: {url_path}")
+}
+
+fn step_server(&app) {
+  for s in app.server_sock.accept() {
+    app.clients.push({sock: s, is_ws: false, buf: Bytes()})
+  }
+
+  mut i = 0
+  while i < len(app.clients) {
+    mut c = app.clients[i]
+    if get(c, "is_exthost", false) {
+      i += 1
+      continue
+    }
+    if not c.sock.is_open() {
+      i += 1
+      continue
+    }
+    imut incoming = c.sock.receive()
+    if len(incoming) > 0 {
+      c.buf = c.buf + incoming
+      if not c.is_ws {
+        imut raw_txt = c.buf.decode()
+        imut sep_idx = raw_txt.index_of("\r\n\r\n")
+        if sep_idx >= 0 {
+          imut head = raw_txt.slice(0, sep_idx)
+          imut head_byte_len = len(Bytes(head + "\r\n\r\n"))
+          imut rest = c.buf.slice(head_byte_len)
+          // Check Content-Length so split TCP packets never drop POST bodies
+          mut need_len = 0
+          for hln in head.split("\r\n") {
+            if hln.lower().starts_with("content-length:") {
+              need_len = Number(hln.slice(15).trim(), 0)
+            }
+          }
+          if len(rest) >= need_len {
+            handle_http_request(&app, &c, head, rest)
+          }
+        }
+      }
+      if c.is_ws and len(c.buf) > 0 {
+        imut dec = lcode_os.ws_decode(c.buf)
+        if dec.consumed > 0 {
+          c.buf = c.buf.slice(dec.consumed)
+          for fr in dec.frames {
+            if fr.opcode == 8 {
+              c.sock.close()
+            } else if fr.opcode == 9 {
+              c.sock.send(lcode_os.ws_encode(fr.data, 10))
+            } else if fr.opcode == 1 and fr.text != "" {
+              try {
+                imut msg = lcode_os.json_parse(fr.text, {})
+                handle_ws_rpc(&app, c, msg)
+              } catch err {
+                print("lcode rpc error:", err)
+              }
+            }
+          }
+        }
+      }
+    }
+    app.clients[i] = c
+    i += 1
+  }
+
+  app.clients = app.clients.filter(fn(c) => c.sock.is_open())
+  poll_ext_host(&app)
+  poll_copilot_streams(&app)
+}
+
+fn scan_ui_mtimes(ui_dir: str): Object {
+  mut m = {}
+  if not fs.exists(ui_dir) { return m }
+  for name in fs.list_dir(ui_dir) {
+    imut full = "{ui_dir}/{name}"
+    if not fs.is_dir(full) {
+      m[name] = lcode_os.mtime_ms(full)
+    }
+  }
+  return m
+}
+
+fn poll_hot_reload(&app) {
+  imut t = now()
+  if t - app.last_hot_check < 0.18 { return }
+  app.last_hot_check = t
+
+  // 1. Check Lube VM live source hot-reload
+  mut lube_changed = str[]
+  try {
+    lube_changed = hot_reload()
+  } catch err {
+    print("hot_reload check error:", err)
+  }
+  if len(lube_changed) > 0 {
+    app.hot_count += 1
+    refresh_extensions_state(&app)
+    if app.win_id > 0 {
+      try { lcode_os.menu_set(build_native_menus()) } catch _ {}
+    }
+    ws_broadcast(&app, {
+      type: "hot_reload",
+      target: "lube",
+      files: lube_changed,
+      count: app.hot_count,
+      menus: build_native_menus(),
+      themes: get_builtin_themes() + get(app, "ext_themes", []),
+      commands: get_all_commands() + get(app, "ext_commands", []),
+      extensions: get(app, "extensions", []),
+      activityContainers: get(app, "ext_activity", []),
+      secondaryContainers: get(app, "ext_secondary", []),
+      builtinViews: get(app, "ext_builtin_views", []),
+      customEditors: get(app, "ext_custom_editors", [])
+    })
+  }
+
+  // 2. Check UI static assets (CSS hot-swap vs JS/HTML hot-reload)
+  imut cur_ui = scan_ui_mtimes("{app.app_dir}/ui")
+  mut css_changed = str[]
+  mut js_changed = str[]
+  for fname, mt in cur_ui {
+    imut prev_mt = get(app.ui_mtimes, fname, 0)
+    if prev_mt > 0 and mt > prev_mt {
+      if fname.ends_with(".css") {
+        css_changed.push(fname)
+      } else {
+        js_changed.push(fname)
+      }
+    }
+  }
+  app.ui_mtimes = cur_ui
+
+  if len(css_changed) > 0 and len(js_changed) == 0 {
+    app.hot_count += 1
+    ws_broadcast(&app, {
+      type: "hot_reload",
+      target: "css",
+      files: css_changed,
+      count: app.hot_count
+    })
+  } else if len(js_changed) > 0 {
+    app.hot_count += 1
+    ws_broadcast(&app, {
+      type: "hot_reload",
+      target: "ui",
+      files: js_changed + css_changed,
+      count: app.hot_count
+    })
+  }
+}

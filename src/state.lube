@@ -4,8 +4,14 @@ import sys
 import lcode_os
 
 fn lcode_home_dir(): str {
-  imut home = sys.env("HOME", "/tmp")
-  imut dir = "{home}/.lcode"
+  imut custom = sys.env("LCODE_HOME", "")
+  mut dir = ""
+  if custom != "" {
+    dir = custom
+  } else {
+    imut home = sys.env("HOME", "/tmp")
+    dir = "{home}/.lcode"
+  }
   if not fs.exists(dir) { fs.make_dir(dir) }
   if not fs.exists("{dir}/User") { fs.make_dir("{dir}/User") }
   if not fs.exists("{dir}/extensions") { fs.make_dir("{dir}/extensions") }
@@ -85,17 +91,20 @@ fn load_recent_workspaces(): List {
   if not fs.exists(p) { return [] }
   try {
     imut parsed = lcode_os.json_parse(read_file(p), [])
-    if type(parsed) == "List" { return parsed }
+    if type(parsed) == "List" {
+      return parsed.filter(fn(x) => str(x) != "" and str(x) != "/")
+    }
   } catch _ {}
   return []
 }
 
 fn add_recent_workspace(path: str) {
-  if path == "" { return }
-  mut rec = load_recent_workspaces().filter(fn(x) => x != path)
+  if path == "" or path == "/" { return }
+  mut rec = load_recent_workspaces().filter(fn(x) => x != path and x != "/")
   mut out = [path]
   for x in rec {
     if len(out) < 20 { out.push(x) }
   }
   write_file("{lcode_home_dir()}/User/recent.json", lcode_os.json_stringify(out, true) + "\n")
 }
+// Live Git SCM & Gutter Diff active

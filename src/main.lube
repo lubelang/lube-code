@@ -1,0 +1,342 @@
+// main.lube - Lube Code (lcode) Entry Point, CLI Dispatcher & Live Hot-Reload Loop
+import fs
+import net
+import sys
+import lcode_os
+
+import "state"
+import "themes"
+import "menus_commands"
+import "fs_service"
+import "git_service"
+import "terminal_service"
+import "debug_service"
+import "extensions"
+import "ext_host_bridge"
+import "copilot_service"
+import "cli"
+import "server"
+
+fn detect_app_dir(): str {
+  imut env_dir = sys.env("LCODE_HOME_APP", "")
+  if env_dir != "" and fs.exists("{env_dir}/ui/workbench.js") { return env_dir }
+  imut cwd = sys.cwd()
+  if fs.exists("{cwd}/ui/workbench.js") and fs.exists("{cwd}/ext_host/host.js") { return cwd }
+  if fs.exists("/Volumes/1tb_External/dev/lube-code/ui/workbench.js") {
+    return "/Volumes/1tb_External/dev/lube-code"
+  }
+  if fs.exists("/Applications/Lube Code.app/Contents/Resources/app/ui/workbench.js") {
+    return "/Applications/Lube Code.app/Contents/Resources/app"
+  }
+  return "/Volumes/1tb_External/dev/lube-code"
+}
+
+fn detect_next_snap_seq(app_dir: str): Number {
+  imut tdir = "{app_dir}/timelapse"
+  if not fs.exists(tdir) { return 0 }
+  mut max_seq = 0
+  try {
+    for name in fs.list_dir(tdir) {
+      if name.starts_with("frame_") and len(name) >= 9 {
+        imut n = Number(name.slice(6, 9), 0)
+        if n > max_seq { max_seq = n }
+      }
+    }
+  } catch _ {}
+  return max_seq
+}
+
+fn handle_native_events(&app, evs: List) {
+  for ev in evs {
+    if ev.kind == "window_close" {
+      if lcode_os.window_count() == 0 and not app.web_only {
+        app.running = false
+      }
+    } else if ev.kind == "open_path" {
+      imut p = str(ev.data)
+      if p != "" and fs.exists(p) {
+        if fs.is_dir(p) {
+          switch_workspace(&app, p)
+        } else {
+          if len(app.clients) > 0 {
+            ws_broadcast(&app, {type: "cli_open", payload: {goto: false, paths: [p], diff: [], stdinText: ""}})
+          } else {
+            app.pending_opens.push({kind: "file", path: p})
+          }
+          if app.win_id > 0 { lcode_os.window_action(app.win_id, "focus") }
+        }
+      }
+    } else if ev.kind == "menu" {
+      if ev.data == "workbench.action.quit" {
+        app.running = false
+      } else if ev.data == "workbench.action.files.openFolder" {
+        imut picked = lcode_os.dialog_open({title: "Open Folder", files: false, folders: true, multiple: false, defaultPath: app.workspace})
+        if len(picked) > 0 {
+          switch_workspace(&app, picked[0])
+        }
+      } else if ev.data == "workbench.action.files.openFileFolder" {
+        imut picked = lcode_os.dialog_open({title: "Open", files: true, folders: true, multiple: true, defaultPath: app.workspace})
+        if len(picked) > 0 {
+          if len(picked) == 1 and fs.exists(picked[0]) and fs.is_dir(picked[0]) {
+            switch_workspace(&app, picked[0])
+          } else {
+            mut files_only = str[]
+            mut first_dir = ""
+            for p in picked {
+              if fs.exists(p) and fs.is_dir(p) {
+                if first_dir == "" { first_dir = p }
+              } else if fs.exists(p) {
+                files_only.push(p)
+              }
+            }
+            if first_dir != "" and len(files_only) == 0 {
+              switch_workspace(&app, first_dir)
+            } else if len(files_only) > 0 {
+              ws_broadcast(&app, {type: "cli_open", payload: {goto: false, paths: files_only, diff: [], stdinText: ""}})
+            }
+          }
+        }
+      } else {
+        ws_broadcast(&app, {type: "command", command: ev.data})
+      }
+    } else if ev.kind == "ipc" {
+      try {
+        imut msg = lcode_os.json_parse(ev.data, {})
+        if get(msg, "command", "") == "workbench.action.quit" {
+          app.running = false
+        }
+      } catch _ {}
+    }
+  }
+}
+
+imut BOOT_T0 = now()
+imut CLI_OPTS = parse_cli_args(args)
+
+if CLI_OPTS.mode == "version" {
+  print_cli_version()
+  exit(0)
+}
+if CLI_OPTS.mode == "help" {
+  print_cli_help()
+  exit(0)
+}
+if CLI_OPTS.mode == "status" {
+  print_cli_status()
+  exit(0)
+}
+if CLI_OPTS.mode == "list_extensions" {
+  imut exts = scan_installed_extensions()
+  for ex in exts {
+    if CLI_OPTS.show_versions {
+      print("{ex.id}@{ex.version}")
+    } else {
+      print(ex.id)
+    }
+  }
+  exit(0)
+}
+if CLI_OPTS.mode == "manage_extensions" {
+  for spec in CLI_OPTS.install_exts {
+    print("Installing extension '{spec}'...")
+    imut r = install_extension_id_or_vsix(spec)
+    if get(r, "ok", false) {
+      print("Extension '{r.id}' v{r.version} was successfully installed.")
+    } else {
+      print("Failed to install '{spec}': {get(r, "error", "unknown error")}")
+    }
+  }
+  for uid in CLI_OPTS.uninstall_exts {
+    imut r = uninstall_extension_by_id(uid)
+    if get(r, "ok", false) {
+      print("Extension '{uid}' was successfully uninstalled.")
+    } else {
+      print("Extension '{uid}' is not installed in ~/.lcode/extensions.")
+    }
+  }
+  exit(0)
+}
+
+// Reuse running window automatically for folder/file args, -r, -g, -d, -a, or stdin unless -n / --dev / --web
+if not CLI_OPTS.new_window and not CLI_OPTS.dev and not CLI_OPTS.web_only {
+  if len(CLI_OPTS.paths) > 0 or CLI_OPTS.reuse_window or CLI_OPTS.goto_mode or len(CLI_OPTS.diff_files) == 2 or len(CLI_OPTS.add_folders) > 0 or CLI_OPTS.read_stdin {
+    mut stdin_text = ""
+    if CLI_OPTS.read_stdin {
+      while true {
+        try { stdin_text += input() + "\n" } catch _ { break }
+      }
+    }
+    mut resolved_paths = str[]
+    for rp in CLI_OPTS.paths {
+      if CLI_OPTS.goto_mode {
+        resolved_paths.push(rp)
+      } else if fs.exists(rp) {
+        resolved_paths.push(sys.realpath(rp))
+      } else {
+        resolved_paths.push("{sys.cwd()}/{rp}")
+      }
+    }
+    mut resolved_add = str[]
+    for af in CLI_OPTS.add_folders {
+      if fs.exists(af) { resolved_add.push(sys.realpath(af)) }
+      else { resolved_add.push("{sys.cwd()}/{af}") }
+    }
+    imut sent = ipc_post_running({
+      action: "open",
+      goto: CLI_OPTS.goto_mode,
+      paths: resolved_paths,
+      diff: CLI_OPTS.diff_files,
+      addFolders: resolved_add,
+      stdinText: stdin_text
+    })
+    if get(sent, "ok", false) {
+      exit(0)
+    }
+  }
+}
+
+imut APP_DIR = detect_app_dir()
+mut initial_ws = sys.cwd()
+mut pending_opens = []
+if len(CLI_OPTS.paths) > 0 {
+  imut raw0 = CLI_OPTS.paths[0]
+  mut p0 = raw0
+  if fs.exists(raw0) {
+    imut rp0 = sys.realpath(raw0)
+    if rp0 != "" { p0 = rp0 }
+  }
+  if fs.exists(p0) and fs.is_dir(p0) {
+    initial_ws = p0
+    for idx in 1..len(CLI_OPTS.paths) {
+      imut extra = CLI_OPTS.paths[idx]
+      mut ep = extra
+      if fs.exists(extra) {
+        imut rep = sys.realpath(extra)
+        if rep != "" { ep = rep }
+      }
+      if fs.exists(ep) and not fs.is_dir(ep) {
+        pending_opens.push({kind: "file", path: ep})
+      }
+    }
+  } else if fs.exists(p0) {
+    pending_opens.push({kind: "file", path: p0})
+  }
+}
+
+// When launched directly from macOS Finder / Dock / Spotlight, cwd is "/" — restore last recent project folder or HOME
+if initial_ws == "/" or initial_ws == "" {
+  imut recents = load_recent_workspaces()
+  mut restored = ""
+  for rw in recents {
+    if rw != "" and rw != "/" and fs.exists(rw) and fs.is_dir(rw) {
+      restored = rw
+      break
+    }
+  }
+  if restored != "" {
+    initial_ws = restored
+  } else {
+    imut home_dir = sys.env("HOME", "")
+    if home_dir != "" and fs.exists(home_dir) { initial_ws = home_dir }
+  }
+}
+
+if len(CLI_OPTS.diff_files) == 2 {
+  pending_opens.push({kind: "diff", left: CLI_OPTS.diff_files[0], right: CLI_OPTS.diff_files[1]})
+}
+
+imut server_sock = net.tcp_listen(CLI_OPTS.port, "127.0.0.1")
+imut bound_port = server_sock.port()
+write_server_lock(bound_port, initial_ws)
+if initial_ws != "/" { add_recent_workspace(initial_ws) }
+
+mut APP = {
+  running: true,
+  boot_t0: BOOT_T0,
+  window_open_ms: 0.0,
+  ready_to_edit_ms: 0.0,
+  exts_loaded: false,
+  dev: CLI_OPTS.dev,
+  web_only: CLI_OPTS.web_only,
+  app_dir: APP_DIR,
+  workspace: initial_ws,
+  port: bound_port,
+  server_sock: server_sock,
+  clients: [],
+  terminals: {},
+  next_term_id: 1,
+  settings: load_user_settings(),
+  keybindings: load_keybindings(),
+  extensions: [],
+  ext_themes: [],
+  ext_commands: [],
+  ext_snippets: [],
+  ext_activity: [],
+  ext_secondary: [],
+  pending_opens: pending_opens,
+  win_id: 0,
+  hot_count: 0,
+  snap_seq: detect_next_snap_seq(APP_DIR),
+  last_hot_check: now(),
+  ui_mtimes: scan_ui_mtimes("{APP_DIR}/ui")
+}
+
+print("Lube Code (lcode) v{LCODE_VERSION} listening on http://127.0.0.1:{bound_port}")
+
+if not APP.web_only {
+  imut ws_name = APP.workspace.split("/")[-1]
+  APP.win_id = lcode_os.window_open("http://127.0.0.1:{bound_port}/", "{ws_name} — Lube Code", 1440, 810)
+  APP.window_open_ms = (now() - BOOT_T0) * 1000.0
+  lcode_os.menu_set(build_native_menus())
+}
+
+while APP.running {
+  try {
+    step_server(&APP)
+    // Load installed extensions asynchronously right after initial editor paint so cold start-before-edit is ultra-fast!
+    if not APP.exts_loaded and (APP.ready_to_edit_ms > 0.0 or (now() - BOOT_T0) > 0.45) {
+      APP.exts_loaded = true
+      refresh_extensions_state(&APP)
+      ws_broadcast(&APP, {
+        type: "extensions_loaded",
+        extensions: APP.extensions,
+        activityContainers: APP.ext_activity,
+        secondaryContainers: APP.ext_secondary,
+        builtinViews: APP.ext_builtin_views,
+        customEditors: APP.ext_custom_editors,
+        themes: get_builtin_themes() + APP.ext_themes,
+        commands: get_all_commands() + APP.ext_commands
+      })
+    }
+    imut term_evs = poll_terminals(&APP)
+    for tev in term_evs {
+      ws_broadcast(&APP, tev)
+    }
+    if poll_debugger(&APP) {
+      ws_broadcast(&APP, {type: "debug_state", state: APP.debug_state})
+    }
+  } catch loop_err {
+    print("lcode step error:", loop_err)
+  }
+
+  // Always run hot-reload and native AppKit event pump even if a step threw an exception, so the window can never hang!
+  try {
+    poll_hot_reload(&APP)
+  } catch hr_err {
+    print("lcode hot_reload error:", hr_err)
+  }
+
+  try {
+    if APP.win_id > 0 {
+      mut pump_ms = 6
+      if (now() - BOOT_T0) < 2.0 or len(APP.clients) == 0 { pump_ms = 1 }
+      imut nevs = lcode_os.window_pump(pump_ms)
+      if len(nevs) > 0 { handle_native_events(&APP, nevs) }
+    } else {
+      net.poll([APP.server_sock], 0.004)
+    }
+  } catch pump_err {
+    print("lcode pump error:", pump_err)
+    sleep(0.01)
+  }
+}

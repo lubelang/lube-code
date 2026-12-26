@@ -1,0 +1,242 @@
+// cli.lube - Full 1:1 VS Code-equivalent `lcode` CLI Parser & Live Instance IPC Client
+import fs
+import net
+import sys
+import lcode_os
+
+imut LCODE_VERSION = "1.96.0"
+imut LCODE_COMMIT = "lube-c99-native-1960"
+
+fn parse_goto_spec(spec: str): Object {
+  // Parses file:line[:col]
+  imut parts = spec.split(":")
+  if len(parts) >= 3 {
+    imut col = Number(parts[-1], 0)
+    imut ln = Number(parts[-2], 0)
+    if ln > 0 and col > 0 {
+      return {path: parts.slice(0, len(parts) - 2).join(":"), line: ln, col: col}
+    }
+  }
+  if len(parts) >= 2 {
+    imut ln = Number(parts[-1], 0)
+    if ln > 0 {
+      return {path: parts.slice(0, len(parts) - 1).join(":"), line: ln, col: 1}
+    }
+  }
+  return {path: spec, line: 1, col: 1}
+}
+
+fn parse_cli_args(raw_args: List): Object {
+  mut opts = {
+    mode: "gui",
+    dev: false,
+    web_only: false,
+    port: 0,
+    new_window: false,
+    reuse_window: false,
+    wait_close: false,
+    goto_mode: false,
+    read_stdin: false,
+    disable_extensions: false,
+    disabled_exts: str[],
+    add_folders: str[],
+    diff_files: str[],
+    merge_files: str[],
+    paths: str[],
+    install_exts: str[],
+    uninstall_exts: str[],
+    force_install: false,
+    list_exts: false,
+    show_versions: false,
+    category_filter: "",
+    show_status: false,
+    user_data_dir: "",
+    extensions_dir: "",
+    locale: "en",
+    log_level: "info",
+    verbose: false
+  }
+  mut i = 0
+  while i < len(raw_args) {
+    imut a = raw_args[i]
+    if a == "-v" or a == "--version" {
+      opts.mode = "version"
+    } else if a == "-h" or a == "--help" {
+      opts.mode = "help"
+    } else if a == "-" {
+      opts.read_stdin = true
+    } else if a == "--dev" or a == "--hot" {
+      opts.dev = true
+    } else if a == "--web" {
+      opts.web_only = true
+    } else if a == "--port" and i + 1 < len(raw_args) {
+      i += 1
+      opts.port = Number(raw_args[i], 0)
+    } else if a == "-n" or a == "--new-window" {
+      opts.new_window = true
+    } else if a == "-r" or a == "--reuse-window" {
+      opts.reuse_window = true
+    } else if a == "-w" or a == "--wait" {
+      opts.wait_close = true
+    } else if a == "-g" or a == "--goto" {
+      opts.goto_mode = true
+    } else if (a == "-a" or a == "--add") and i + 1 < len(raw_args) {
+      i += 1
+      opts.add_folders.push(raw_args[i])
+    } else if (a == "-d" or a == "--diff") and i + 2 < len(raw_args) {
+      opts.diff_files.push(raw_args[i + 1])
+      opts.diff_files.push(raw_args[i + 2])
+      i += 2
+    } else if (a == "-m" or a == "--merge") and i + 4 < len(raw_args) {
+      opts.merge_files.push(raw_args[i + 1])
+      opts.merge_files.push(raw_args[i + 2])
+      opts.merge_files.push(raw_args[i + 3])
+      opts.merge_files.push(raw_args[i + 4])
+      i += 4
+    } else if a == "--list-extensions" {
+      opts.mode = "list_extensions"
+      opts.list_exts = true
+    } else if a == "--show-versions" {
+      opts.show_versions = true
+    } else if a == "--category" and i + 1 < len(raw_args) {
+      i += 1
+      opts.category_filter = raw_args[i]
+    } else if a == "--force" {
+      opts.force_install = true
+    } else if a == "--install-extension" and i + 1 < len(raw_args) {
+      opts.mode = "manage_extensions"
+      i += 1
+      opts.install_exts.push(raw_args[i])
+    } else if a == "--uninstall-extension" and i + 1 < len(raw_args) {
+      opts.mode = "manage_extensions"
+      i += 1
+      opts.uninstall_exts.push(raw_args[i])
+    } else if a == "--disable-extensions" {
+      opts.disable_extensions = true
+    } else if a == "--disable-extension" and i + 1 < len(raw_args) {
+      i += 1
+      opts.disabled_exts.push(raw_args[i])
+    } else if a == "--user-data-dir" and i + 1 < len(raw_args) {
+      i += 1
+      opts.user_data_dir = raw_args[i]
+    } else if a == "--extensions-dir" and i + 1 < len(raw_args) {
+      i += 1
+      opts.extensions_dir = raw_args[i]
+    } else if a == "--locale" and i + 1 < len(raw_args) {
+      i += 1
+      opts.locale = raw_args[i]
+    } else if a == "--log" and i + 1 < len(raw_args) {
+      i += 1
+      opts.log_level = raw_args[i]
+    } else if a == "--verbose" {
+      opts.verbose = true
+    } else if a == "-s" or a == "--status" {
+      opts.mode = "status"
+      opts.show_status = true
+    } else if not a.starts_with("-") {
+      opts.paths.push(a)
+    }
+    i += 1
+  }
+  return opts
+}
+
+fn ipc_post_running(payload: Object): Object {
+  imut lock_path = "{lcode_home_dir()}/server.json"
+  if not fs.exists(lock_path) { return {ok: false, error: "no server lock"} }
+  mut port = 0
+  try {
+    imut info = lcode_os.json_parse(read_file(lock_path), {})
+    port = Number(get(info, "port", 0), 0)
+  } catch _ {}
+  if port <= 0 { return {ok: false, error: "invalid port"} }
+
+  try {
+    imut sock = net.tcp_connect("127.0.0.1", port, 0.5)
+    imut body = lcode_os.json_stringify(payload)
+    imut req = "POST /api/ipc HTTP/1.1\r\n" +
+               "Host: 127.0.0.1:{port}\r\n" +
+               "Content-Type: application/json\r\n" +
+               "Content-Length: {len(Bytes(body))}\r\n" +
+               "Connection: close\r\n\r\n" + body
+    sock.send(req)
+    mut raw = Bytes()
+    while sock.is_open() {
+      imut chunk = sock.receive(1.0)
+      if len(chunk) == 0 { break }
+      raw = raw + chunk
+    }
+    sock.close()
+    imut txt = raw.decode()
+    imut idx = txt.index_of("\r\n\r\n")
+    if idx >= 0 {
+      imut jbody = txt.slice(idx + 4)
+      return {ok: true, data: lcode_os.json_parse(jbody, {})}
+    }
+  } catch err {
+    return {ok: false, error: str(err)}
+  }
+  return {ok: false, error: "empty response"}
+}
+
+fn print_cli_version() {
+  print(LCODE_VERSION)
+  print(LCODE_COMMIT)
+  print(sys.arch())
+}
+
+fn print_cli_status() {
+  imut res = ipc_post_running({action: "status"})
+  if not get(res, "ok", false) {
+    print("Version:          Lube Code {LCODE_VERSION} ({LCODE_COMMIT})")
+    print("OS Version:       {sys.platform()} {sys.arch()}")
+    print("Status:           No running lcode desktop instance detected.")
+    return
+  }
+  imut d = res.data
+  print("Version:          Lube Code {get(d, "version", LCODE_VERSION)} ({LCODE_COMMIT})")
+  print("OS Version:       {sys.platform()} {sys.arch()} ({sys.hostname()})")
+  print("Server PID:       {get(d, "pid", 0)} (http://127.0.0.1:{get(d, "port", 0)})")
+  print("Workspace:        {get(d, "workspace", "")}")
+  print("Active Terminals: {get(d, "terminals", 0)}")
+  print("Connected Views:  {get(d, "clients", 0)}")
+  print("Extensions:       {get(d, "extensions", 0)} loaded")
+  print("Hot Reloads:      {get(d, "hotReloads", 0)}")
+}
+
+fn print_cli_help() {
+  print("Lube Code {LCODE_VERSION}\n")
+  print("Usage: lcode [options][paths...]\n")
+  print("To read output from another program, append '-' (e.g. 'ps aux | grep lcode | lcode -')\n")
+  print("Options")
+  print("  -d --diff <file> <file>                    Compare two files with each other.")
+  print("  -m --merge <path1> <path2> <base> <result> Perform a three-way merge by providing paths for two modified")
+  print("                                             versions of a file, the common origin of both modified versions")
+  print("                                             and the output file to save merge results.")
+  print("  -a --add <folder>                          Add folder(s) to the last active window.")
+  print("  -g --goto <file:line[:character]>          Open a file at the path on the specified line and character position.")
+  print("  -n --new-window                            Force to open a new window.")
+  print("  -r --reuse-window                          Force to open a file or folder in an already opened window.")
+  print("  -w --wait                                  Wait for the files to be closed before returning.")
+  print("  --locale <locale>                          The locale to use (e.g. en-US or zh-TW).")
+  print("  --user-data-dir <dir>                      Specifies the directory that user data is kept in.")
+  print("  --profile <profileName>                    Opens the provided folder or workspace with the given profile.")
+  print("  -h --help                                  Print usage.\n")
+  print("Extensions Management")
+  print("  --extensions-dir <dir>                     Set the root path for extensions.")
+  print("  --list-extensions                          List the installed extensions.")
+  print("  --show-versions                            Show versions of installed extensions, when using --list-extensions.")
+  print("  --category <category>                      Filters installed extensions by provided category.")
+  print("  --install-extension <ext-id | path>        Installs or updates an extension (Open VSX ID or .vsix file).")
+  print("  --uninstall-extension <ext-id>             Uninstalls an extension.")
+  print("  --disable-extensions                       Disable all installed extensions.")
+  print("  --disable-extension <ext-id>               Disable the provided extension.\n")
+  print("Troubleshooting & Runtime")
+  print("  -v --version                               Print version.")
+  print("  --verbose                                  Print verbose output (implies --wait).")
+  print("  --log <level>                              Log level to use. Default is 'info'.")
+  print("  -s --status                                Print process usage and diagnostics information.")
+  print("  --web                                      Run Lube Code workbench server in browser mode.")
+  print("  --port <port>                              Bind workbench server to specific port.")
+  print("  --hot                                      Enable live Lube VM & UI hot reload.")
+}

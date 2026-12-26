@@ -1342,6 +1342,34 @@ static void bridge_window_will_close(id self, SEL _cmd, id notif) {
     }
 }
 
+static void bridge_app_open_files(id self, SEL _cmd, id app, id filenames) {
+    (void)self;
+    (void)_cmd;
+    if (filenames) {
+        unsigned long n = get_ulong(filenames, "count");
+        for (unsigned long i = 0; i < n; i++) {
+            id fn = SEND(id(*)(id, SEL, unsigned long))(filenames, sel("objectAtIndex:"), i);
+            const char *s = utf8_of(fn);
+            if (s && s[0]) push_native_ev("open_path", s, 0);
+        }
+    }
+    if (app) {
+        SEND(void (*)(id, SEL, long))(app, sel("replyToOpenOrPrint:"), 0 /* NSApplicationDelegateReplySuccess */);
+    }
+}
+
+static signed char bridge_app_open_file(id self, SEL _cmd, id app, id filename) {
+    (void)self;
+    (void)_cmd;
+    (void)app;
+    const char *s = utf8_of(filename);
+    if (s && s[0]) {
+        push_native_ev("open_path", s, 0);
+        return 1;
+    }
+    return 0;
+}
+
 static int ensure_cocoa(void) {
     if (g_cocoa_ready) return g_cocoa_ready > 0;
     if (!pthread_main_np()) return 0;
@@ -1374,10 +1402,44 @@ static int ensure_cocoa(void) {
         class_addMethod(bcls, sel("onMenuItem:"), (IMP)bridge_on_menu, "v@:@");
         class_addMethod(bcls, sel("userContentController:didReceiveScriptMessage:"), (IMP)bridge_on_script_msg, "v@:@@");
         class_addMethod(bcls, sel("windowWillClose:"), (IMP)bridge_window_will_close, "v@:@");
+        class_addMethod(bcls, sel("application:openFiles:"), (IMP)bridge_app_open_files, "v@:@@");
+        class_addMethod(bcls, sel("application:openFile:"), (IMP)bridge_app_open_file, "B@:@@");
         objc_registerClassPair(bcls);
     }
     g_bridge = send_id(send_id((id)bcls, "alloc"), "init");
+    send_obj(g_app, "setDelegate:", g_bridge);
     send_void(g_app, "finishLaunching");
+
+    /* Set official Lube Code Retina macOS Dock & App Switcher icon */
+    {
+        const char *env_app = getenv("LCODE_HOME_APP");
+        char env_icns[1024];
+        env_icns[0] = '\0';
+        if (env_app && env_app[0]) {
+            snprintf(env_icns, sizeof(env_icns), "%s/resources/LubeCode.icns", env_app);
+        }
+        id bundle = send_id(cls("NSBundle"), "mainBundle");
+        id b_icns = bundle ? SEND(id(*)(id, SEL, id, id))(bundle, sel("pathForResource:ofType:"), ns_str("LubeCode"), ns_str("icns")) : NULL;
+        const char *b_path = b_icns ? utf8_of(b_icns) : "";
+
+        const char *candidates[6];
+        int nc = 0;
+        if (b_path && b_path[0]) candidates[nc++] = b_path;
+        if (env_icns[0]) candidates[nc++] = env_icns;
+        candidates[nc++] = "resources/LubeCode.icns";
+        candidates[nc++] = "/Volumes/1tb_External/dev/lube-code/resources/LubeCode.icns";
+        candidates[nc++] = "/Applications/Lube Code.app/Contents/Resources/LubeCode.icns";
+
+        for (int ci = 0; ci < nc; ci++) {
+            if (access(candidates[ci], R_OK) == 0) {
+                id img = SEND(id(*)(id, SEL, id))(send_id(cls("NSImage"), "alloc"), sel("initWithContentsOfFile:"), ns_str(candidates[ci]));
+                if (img) {
+                    SEND(void (*)(id, SEL, id))(g_app, sel("setApplicationIconImage:"), img);
+                    break;
+                }
+            }
+        }
+    }
     ar_pop(pool);
 
     g_cocoa_ready = 1;
@@ -1934,11 +1996,15 @@ static LubeValue fn_dialog_open(LubeVM *vm, int argc, const LubeValue *argv) {
         if (lube->object_get(vm, argv[0], "defaultPath", &v)) def_path = lube->str(v, NULL);
     }
     void *pool = ar_push();
+    SEND(void (*)(id, SEL, signed char))(g_app, sel("activateIgnoringOtherApps:"), 1);
     id panel = send_id(cls("NSOpenPanel"), "openPanel");
     if (title) send_obj(panel, "setTitle:", ns_str(title));
+    send_obj(panel, "setPrompt:", ns_str((choose_dirs && !choose_files) ? "Open Folder" : "Open"));
     send_bool(panel, "setCanChooseFiles:", choose_files);
     send_bool(panel, "setCanChooseDirectories:", choose_dirs);
     send_bool(panel, "setAllowsMultipleSelection:", multiple);
+    send_bool(panel, "setResolvesAliases:", 1);
+    send_bool(panel, "setCanCreateDirectories:", 1);
     send_bool(panel, "setShowsHiddenFiles:", 1);
     if (def_path && def_path[0]) {
         id u = SEND(id(*)(id, SEL, id))(cls("NSURL"), sel("fileURLWithPath:"), ns_str(def_path));
@@ -2008,9 +2074,30 @@ static LubeValue fn_dialog_save(LubeVM *vm, int argc, const LubeValue *argv) {
 /* =========================================================================
  * Plugin Entry Point
  * ========================================================================= */
+static void enrich_macos_gui_path(void) {
+    const char *cur = getenv("PATH");
+    if (!cur) cur = "/usr/bin:/bin:/usr/sbin:/sbin";
+    const char *home = getenv("HOME");
+    char extra[2048];
+    if (home && home[0]) {
+        snprintf(extra, sizeof(extra),
+                 "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:"
+                 "%s/.local/bin:%s/.volta/bin:%s/.bun/bin:%s/.cargo/bin:"
+                 "/Applications/Lube Code.app/Contents/Resources/app/bin:%s",
+                 home, home, home, home, cur);
+    } else {
+        snprintf(extra, sizeof(extra),
+                 "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:"
+                 "/Applications/Lube Code.app/Contents/Resources/app/bin:%s",
+                 cur);
+    }
+    setenv("PATH", extra, 1);
+}
+
 LUBE_PLUGIN(lcode_os) {
     lube = api;
     if (api->version < 2) return -1;
+    enrich_macos_gui_path();
     ev_lock = lube->lock_new();
 
     jnull_type = lube->type(plugin, "JsonNull", 1, NULL, jnull_describe);

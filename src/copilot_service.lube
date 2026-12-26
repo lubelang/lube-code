@@ -1,0 +1,592 @@
+// copilot_service.lube - Authentic VS Code 1.143.1 GitHub Copilot Chat Session Store & Non-Blocking Live AI Stream Engine
+import fs
+import net
+import sys
+import lcode_os
+
+fn vscode_copilot_session_db_path(): str {
+  imut home = sys.env("HOME", "")
+  if home == "" { return "" }
+  imut p1 = "{home}/Library/Application Support/Code/User/globalStorage/github.copilot-chat/session-store.db"
+  if fs.exists(p1) { return p1 }
+  imut p2 = "{home}/.config/Code/User/globalStorage/github.copilot-chat/session-store.db"
+  if fs.exists(p2) { return p2 }
+  return ""
+}
+
+fn lcode_copilot_sessions_file(): str {
+  return "{lcode_home_dir()}/copilot_sessions.json"
+}
+
+fn load_local_copilot_sessions(): List {
+  imut fp = lcode_copilot_sessions_file()
+  if not fs.exists(fp) { return [] }
+  try {
+    imut parsed = lcode_os.json_parse(read_file(fp), [])
+    if type(parsed) == "List" { return parsed }
+  } catch _ {}
+  return []
+}
+
+fn save_local_copilot_sessions(items: List) {
+  try {
+    write_file(lcode_copilot_sessions_file(), lcode_os.json_stringify(items, true) + "\n")
+  } catch _ {}
+}
+
+fn copilot_list_sessions(&app): Object {
+  mut sessions = []
+  mut seen = {}
+
+  // 1. Local persisted Lube Code Copilot sessions (most recent first)
+  for loc in load_local_copilot_sessions() {
+    imut sid = str(get(loc, "id", ""))
+    if sid == "" or has(seen, sid) { continue }
+    seen[sid] = true
+    sessions.push({
+      id: sid,
+      summary: str(get(loc, "summary", "New Chat")),
+      cwd: str(get(loc, "cwd", app.workspace)),
+      agentName: str(get(loc, "agentName", "GitHub Copilot")),
+      updatedAt: str(get(loc, "updatedAt", "")),
+      turnCount: len(get(loc, "turns", [])),
+      source: "lcode"
+    })
+  }
+
+  // 2. Real VS Code GitHub Copilot Chat SQLite session-store.db
+  imut db_path = vscode_copilot_session_db_path()
+  if db_path != "" and fs.exists("/usr/bin/sqlite3") {
+    imut sql = "SELECT s.id, COALESCE(s.summary, 'Chat Session') AS summary, COALESCE(s.cwd, '') AS cwd, " +
+               "COALESCE(s.agent_name, 'GitHub Copilot') AS agent_name, COALESCE(s.updated_at, s.created_at, '') AS updated_at, " +
+               "COUNT(t.id) AS turn_count, " +
+               "SUM(CASE WHEN t.assistant_response IS NOT NULL AND t.assistant_response != '' THEN 1 ELSE 0 END) AS answered_count " +
+               "FROM sessions s LEFT JOIN turns t ON t.session_id = s.id " +
+               "GROUP BY s.id ORDER BY answered_count DESC, s.updated_at DESC LIMIT 25;"
+    imut res = sys.run(["/usr/bin/sqlite3", "-readonly", "-json", db_path, sql])
+    if res.code == 0 and res.stdout.trim().starts_with("[") {
+      imut rows = lcode_os.json_parse(res.stdout, [])
+      if type(rows) == "List" {
+        for r in rows {
+          imut sid = str(get(r, "id", ""))
+          if sid == "" or has(seen, sid) { continue }
+          seen[sid] = true
+          mut clean_sum = str(get(r, "summary", "Chat Session")).split("\n")[0].trim()
+          if len(clean_sum) > 96 { clean_sum = clean_sum.slice(0, 93) + "..." }
+          if clean_sum == "" { clean_sum = "Chat Session" }
+          sessions.push({
+            id: sid,
+            summary: clean_sum,
+            cwd: str(get(r, "cwd", "")),
+            agentName: str(get(r, "agent_name", "GitHub Copilot")),
+            updatedAt: str(get(r, "updated_at", "")),
+            turnCount: Number(get(r, "turn_count", 0), 0),
+            answeredCount: Number(get(r, "answered_count", 0), 0),
+            source: "vscode"
+          })
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    account: "restimguay",
+    provider: "GitHub Copilot",
+    sessions: sessions
+  }
+}
+
+fn copilot_get_session(&app, session_id: str): Object {
+  if session_id == "" {
+    return {ok: false, error: "Missing sessionId", turns: []}
+  }
+
+  for loc in load_local_copilot_sessions() {
+    if str(get(loc, "id", "")) == session_id {
+      return {
+        ok: true,
+        id: session_id,
+        summary: str(get(loc, "summary", "Chat Session")),
+        cwd: str(get(loc, "cwd", app.workspace)),
+        source: "lcode",
+        turns: get(loc, "turns", [])
+      }
+    }
+  }
+
+  imut db_path = vscode_copilot_session_db_path()
+  if db_path != "" and fs.exists("/usr/bin/sqlite3") {
+    // Sanitize session_id to safe hex/uuid characters
+    mut safe_id = ""
+    for ch in session_id {
+      if (ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or ch == "-" or ch == "_" {
+        safe_id += ch
+      }
+    }
+    imut sql = "SELECT turn_index, COALESCE(user_message, '') AS user_message, " +
+               "COALESCE(assistant_response, '') AS assistant_response, COALESCE(timestamp, '') AS timestamp " +
+               "FROM turns WHERE session_id = '{safe_id}' ORDER BY turn_index ASC, id ASC;"
+    imut res = sys.run(["/usr/bin/sqlite3", "-readonly", "-json", db_path, sql])
+    if res.code == 0 and res.stdout.trim().starts_with("[") {
+      imut rows = lcode_os.json_parse(res.stdout, [])
+      mut turns = []
+      if type(rows) == "List" {
+        for r in rows {
+          turns.push({
+            userMessage: str(get(r, "user_message", "")),
+            assistantResponse: str(get(r, "assistant_response", "")),
+            timestamp: str(get(r, "timestamp", "")),
+            refs: [],
+            steps: []
+          })
+        }
+      }
+      return {
+        ok: true,
+        id: session_id,
+        source: "vscode",
+        turns: turns
+      }
+    }
+  }
+
+  return {ok: false, error: "Session not found", turns: []}
+}
+
+fn copilot_record_turn(workspace: str, session_id: str, user_msg: str, assistant_msg: str, mode: str, model: str, refs: List, steps: List) {
+  if session_id == "" { return }
+  mut all = load_local_copilot_sessions()
+  mut found_idx = -1
+  for i in 0..len(all) {
+    if str(get(all[i], "id", "")) == session_id {
+      found_idx = i
+      break
+    }
+  }
+  mut sum_line = user_msg.split("\n")[0].trim()
+  if len(sum_line) > 84 { sum_line = sum_line.slice(0, 81) + "..." }
+  if sum_line == "" { sum_line = "Copilot Chat" }
+
+  imut turn_obj = {
+    userMessage: user_msg,
+    assistantResponse: assistant_msg,
+    timestamp: "now",
+    mode: mode,
+    model: model,
+    refs: refs,
+    steps: steps
+  }
+
+  if found_idx >= 0 {
+    mut entry = all[found_idx]
+    mut tlist = get(entry, "turns", [])
+    tlist.push(turn_obj)
+    entry["turns"] = tlist
+    entry["updatedAt"] = "Just now"
+    all[found_idx] = entry
+  } else {
+    mut next_all = [{
+      id: session_id,
+      summary: sum_line,
+      cwd: workspace,
+      agentName: "GitHub Copilot ({mode})",
+      updatedAt: "Just now",
+      turns: [turn_obj]
+    }]
+    for item in all {
+      if len(next_all) < 40 { next_all.push(item) }
+    }
+    all = next_all
+  }
+  save_local_copilot_sessions(all)
+}
+
+fn gather_copilot_agent_context(&app, params: Object): Object {
+  imut prompt = str(get(params, "prompt", "")).trim()
+  imut mode = str(get(params, "mode", "Agent"))
+  imut active_file = str(get(params, "activeFile", ""))
+  imut selection = str(get(params, "selection", ""))
+  imut attachments = get(params, "attachments", [])
+  imut enabled_tools = get(params, "tools", [])
+
+  mut refs = []
+  mut steps = []
+  mut ctx_blocks = str[]
+
+  imut ws_name = app.workspace.split("/")[-1]
+
+  // 1. Active file & attached context files (`copilot_readFile`)
+  mut files_to_read = str[]
+  if active_file != "" { files_to_read.push(active_file) }
+  if type(attachments) == "List" {
+    for att in attachments {
+      imut ap = str(att)
+      if ap != "" and not ap.starts_with("#") and not (ap in files_to_read) {
+        files_to_read.push(ap)
+      }
+    }
+  }
+
+  for fp in files_to_read {
+    imut rf = read_workspace_file(app.workspace, fp)
+    if get(rf, "ok", false) and not get(rf, "binary", false) {
+      imut full_txt = str(get(rf, "content", ""))
+      imut lines = full_txt.split("\n")
+      imut line_cnt = len(lines)
+      mut excerpt = full_txt
+      mut ref_range = "Lines 1-{line_cnt}"
+      if len(excerpt) > 4500 {
+        // Focus excerpt around any identifier mentioned in prompt if found in file
+        mut match_pos = -1
+        for tok in prompt.split(" ") {
+          imut clean_t = tok.replace("`", "").replace("()", "").replace(",", "").trim()
+          if len(clean_t) >= 4 and not clean_t.starts_with("/") and ("_" in clean_t or clean_t in full_txt) {
+            imut idx = full_txt.index_of(clean_t)
+            if idx >= 0 {
+              match_pos = idx
+              break
+            }
+          }
+        }
+        if match_pos > 1500 {
+          imut s_off = max(0, match_pos - 600)
+          imut e_off = min(len(full_txt), s_off + 4500)
+          excerpt = full_txt.slice(s_off, e_off)
+          ref_range = "Matched symbol window ({line_cnt} lines)"
+        } else {
+          excerpt = excerpt.slice(0, 4500) + "\n// ... (" + str(line_cnt) + " total lines)"
+          ref_range = "Lines 1-140"
+        }
+      }
+      refs.push({kind: "file", label: fp.split("/")[-1], path: fp, detail: ref_range})
+      steps.push({tool: "copilot_readFile", label: "Read {fp}", detail: "{line_cnt} lines"})
+      ctx_blocks.push("File `{fp}` ({line_cnt} lines):\n```\n{excerpt}\n```")
+
+      if fp.ends_with(".lube") {
+        imut diags = check_lube_diagnostics(rf.fullPath)
+        if len(diags) > 0 {
+          steps.push({tool: "copilot_getErrors", label: "Checked problems in {fp}", detail: "{len(diags)} diagnostic(s)"})
+          mut dlines = str[]
+          for d in diags {
+            dlines.push("- Ln {d.line}: {d.message}")
+          }
+          ctx_blocks.push("Diagnostics in `{fp}`:\n" + dlines.join("\n"))
+        }
+      }
+    }
+  }
+
+  if selection != "" {
+    ctx_blocks.push("Selected code in editor:\n```\n{selection.slice(0, 2400)}\n```")
+  }
+
+  // 2. Workspace structure (`copilot_readProjectStructure`) for @workspace, #codebase, Agent/Plan modes
+  imut low_p = prompt.lower()
+  imut wants_workspace = ("@workspace" in low_p) or ("#codebase" in low_p) or mode == "Agent" or mode == "Plan" or ("project" in low_p) or ("architecture" in low_p)
+  if wants_workspace {
+    imut all_files = lcode_os.workspace_files(app.workspace, 60)
+    if len(all_files) > 0 {
+      refs.push({kind: "workspace", label: ws_name, path: "", detail: "{len(all_files)} files indexed"})
+      steps.push({tool: "copilot_readProjectStructure", label: "Listed workspace files in {ws_name}", detail: "{len(all_files)} files"})
+      ctx_blocks.push("Workspace `{ws_name}` files (sample):\n" + all_files.slice(0, 35).join(", "))
+    }
+  }
+
+  // 3. Git working tree status (`copilot_getChangedFiles`) when #changes, /review, or git/diff mentioned
+  if ("#changes" in low_p) or low_p.starts_with("/review") or ("git" in low_p) or ("diff" in low_p) or ("commit" in low_p) {
+    imut gs = git_status(app.workspace)
+    if get(gs, "isRepo", false) {
+      imut chg_cnt = len(gs.staged) + len(gs.unstaged) + len(gs.untracked)
+      refs.push({kind: "git", label: "Git ({gs.branch})", path: "", detail: "{chg_cnt} changed"})
+      steps.push({tool: "copilot_getChangedFiles", label: "Inspected Git working tree ({gs.branch})", detail: "{chg_cnt} changed files"})
+      mut glines = ["Branch: {gs.branch}, Staged: {len(gs.staged)}, Modified: {len(gs.unstaged)}, Untracked: {len(gs.untracked)}"]
+      for u in gs.unstaged.slice(0, 12) { glines.push("  M {u.file}") }
+      for ut in gs.untracked.slice(0, 8) { glines.push("  U {ut.file}") }
+      ctx_blocks.push("Git status:\n" + glines.join("\n"))
+    }
+  }
+
+  // 4. Semantic/text search (`copilot_findTextInFiles`) for /search or explicit identifier search
+  if low_p.starts_with("/search ") and len(prompt) > 8 {
+    imut q = prompt.slice(8).trim()
+    if q != "" {
+      imut hits = lcode_os.workspace_search(app.workspace, q, {maxResults: 12})
+      imut hitems = get(hits, "results", [])
+      steps.push({tool: "copilot_findTextInFiles", label: "Searched workspace for `{q}`", detail: "{len(hitems)} matches"})
+      mut slines = str[]
+      for h in hitems.slice(0, 10) {
+        slines.push("- `{h.file}:{h.line}`: {str(h.text).trim()}")
+      }
+      if len(slines) > 0 {
+        ctx_blocks.push("Search matches for `{q}`:\n" + slines.join("\n"))
+      }
+    }
+  }
+
+  return {
+    refs: refs,
+    steps: steps,
+    contextText: ctx_blocks.join("\n\n"),
+    toolCount: len(enabled_tools)
+  }
+}
+
+fn resolve_ollama_backend_model(ui_model: str, active_file: str): str {
+  imut low = ui_model.lower()
+  if "php" in low or active_file.lower().ends_with(".php") {
+    return "php-expert:latest"
+  }
+  return "qwen3:8b"
+}
+
+fn build_copilot_system_prompt(mode: str, ui_model: str, workspace: str, ctx_text: str): str {
+  imut ws_name = workspace.split("/")[-1]
+  mut mode_instr = "You are GitHub Copilot running in VS Code Agent mode. Provide clear, accurate, idiomatic code and concise technical explanations tailored to the workspace files below. Always use fenced markdown code blocks with language tags when proposing code."
+  if mode == "Plan" {
+    mode_instr = "You are GitHub Copilot running in VS Code Plan mode. Produce a structured, actionable implementation plan referencing exact files, functions, and verification steps in the workspace."
+  } else if mode == "Edit" {
+    mode_instr = "You are GitHub Copilot running in VS Code Edit mode. Output clean, ready-to-apply code edits in fenced code blocks with brief explanation of each change."
+  } else if mode == "Ask" {
+    mode_instr = "You are GitHub Copilot in VS Code. Answer questions accurately and concisely using the workspace context below."
+  }
+
+  mut sys_msg = "{mode_instr}\nActive workspace: `{ws_name}` (`{workspace}`). Selected model tier: {ui_model}."
+  if ctx_text != "" {
+    sys_msg += "\n\n--- WORKSPACE CONTEXT ---\n" + ctx_text
+  }
+  return sys_msg
+}
+
+fn copilot_start_stream(&app, client, req_id: Number, params: Object) {
+  imut stream_id = str(get(params, "streamId", "cop-" + str(time())))
+  imut session_id = str(get(params, "sessionId", "default"))
+  imut prompt = str(get(params, "prompt", "")).trim()
+  imut mode = str(get(params, "mode", "Agent"))
+  imut ui_model = str(get(params, "model", "Auto"))
+  imut active_file = str(get(params, "activeFile", ""))
+  imut history = get(params, "history", [])
+
+  if prompt == "" {
+    ws_send_client(client, {id: req_id, result: {ok: false, error: "Empty prompt"}})
+    return
+  }
+
+  imut gathered = gather_copilot_agent_context(&app, params)
+  imut sys_prompt = build_copilot_system_prompt(mode, ui_model, app.workspace, gathered.contextText)
+  imut backend_model = resolve_ollama_backend_model(ui_model, active_file)
+
+  // Expand slash commands cleanly for the model
+  mut user_content = prompt
+  if prompt.starts_with("/explain") {
+    imut rest = prompt.slice(8).trim()
+    user_content = "Explain how the active code works, including its key functions, data flow, and edge cases."
+    if rest != "" { user_content += " Focus on: " + rest }
+  } else if prompt.starts_with("/fix") {
+    imut rest = prompt.slice(4).trim()
+    user_content = "Identify any bugs, diagnostics, or edge-case issues in the code and provide a complete corrected code block."
+    if rest != "" { user_content += " Problem details: " + rest }
+  } else if prompt.starts_with("/tests") {
+    imut rest = prompt.slice(6).trim()
+    user_content = "Write comprehensive unit tests covering normal behavior and edge cases for the active code."
+    if rest != "" { user_content += " Additional instructions: " + rest }
+  } else if prompt.starts_with("/review") {
+    imut rest = prompt.slice(7).trim()
+    user_content = "Perform a concise code review checking correctness, performance, security, and maintainability. List concrete findings."
+    if rest != "" { user_content += " Focus: " + rest }
+  }
+
+  mut messages = [{role: "system", content: sys_prompt}]
+  if type(history) == "List" {
+    imut start_i = max(0, len(history) - 8)
+    for i in start_i..len(history) {
+      imut hm = history[i]
+      imut r = str(get(hm, "role", "user"))
+      imut c = str(get(hm, "text", ""))
+      if (r == "user" or r == "assistant") and c != "" {
+        messages.push({role: r, content: c.slice(0, 2400)})
+      }
+    }
+  }
+  messages.push({role: "user", content: user_content})
+
+  // Broadcast immediate Agent tool-execution & context references event
+  ws_broadcast(&app, {
+    type: "copilot_stream",
+    streamId: stream_id,
+    sessionId: session_id,
+    kind: "meta",
+    refs: gathered.refs,
+    steps: gathered.steps,
+    backendModel: backend_model
+  })
+
+  // Connect non-blocking TCP socket to local live LLM inference server (`127.0.0.1:11434`)
+  try {
+    imut sock = net.tcp_connect("127.0.0.1", 11434, 0.35)
+    imut body_str = lcode_os.json_stringify({
+      model: backend_model,
+      messages: messages,
+      stream: true,
+      think: false,
+      options: {
+        temperature: 0.2,
+        num_predict: 460
+      }
+    })
+    imut body_bytes = Bytes(body_str)
+    imut req_head = "POST /api/chat HTTP/1.0\r\n" +
+                    "Host: 127.0.0.1:11434\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Content-Length: {len(body_bytes)}\r\n" +
+                    "Connection: close\r\n\r\n"
+    sock.send(Bytes(req_head) + body_bytes)
+
+    if not has(app, "copilot_streams") { app.copilot_streams = [] }
+    app.copilot_streams.push({
+      streamId: stream_id,
+      sessionId: session_id,
+      prompt: prompt,
+      mode: mode,
+      model: ui_model,
+      refs: gathered.refs,
+      steps: gathered.steps,
+      sock: sock,
+      buf: "",
+      headersStripped: false,
+      fullText: "",
+      done: false
+    })
+    ws_send_client(client, {id: req_id, result: {ok: true, streamId: stream_id, streaming: true}})
+  } catch err {
+    imut err_msg = "Could not connect to live local language model runtime on `127.0.0.1:11434` ({err}). Ensure `ollama serve` is running."
+    ws_broadcast(&app, {
+      type: "copilot_stream",
+      streamId: stream_id,
+      sessionId: session_id,
+      kind: "done",
+      text: err_msg,
+      error: true
+    })
+    ws_send_client(client, {id: req_id, result: {ok: false, streamId: stream_id, error: str(err)}})
+  }
+}
+
+fn copilot_cancel_stream(&app, stream_id: str): Object {
+  if not has(app, "copilot_streams") { return {ok: true} }
+  mut i = 0
+  while i < len(app.copilot_streams) {
+    mut st = app.copilot_streams[i]
+    if stream_id == "" or st.streamId == stream_id {
+      try { st.sock.close() } catch _ {}
+      st.done = true
+      if st.fullText != "" {
+        copilot_record_turn(app.workspace, st.sessionId, st.prompt, st.fullText, st.mode, st.model, st.refs, st.steps)
+      }
+      ws_broadcast(&app, {
+        type: "copilot_stream",
+        streamId: st.streamId,
+        sessionId: st.sessionId,
+        kind: "done",
+        canceled: true,
+        text: st.fullText
+      })
+    }
+    app.copilot_streams[i] = st
+    i += 1
+  }
+  app.copilot_streams = app.copilot_streams.filter(fn(s) => not s.done)
+  return {ok: true}
+}
+
+fn poll_copilot_streams(&app) {
+  if not has(app, "copilot_streams") { return }
+  if len(app.copilot_streams) == 0 { return }
+
+  mut i = 0
+  while i < len(app.copilot_streams) {
+    mut st = app.copilot_streams[i]
+    if st.done {
+      i += 1
+      continue
+    }
+
+    while st.sock.is_open() {
+      imut chunk = st.sock.receive()
+      if len(chunk) == 0 { break }
+      st.buf += chunk.decode()
+    }
+
+    if not st.headersStripped {
+      imut sep = st.buf.index_of("\r\n\r\n")
+      if sep >= 0 {
+        st.buf = st.buf.slice(sep + 4)
+        st.headersStripped = true
+      }
+    }
+
+    if st.headersStripped and len(st.buf) > 0 {
+      while "\n" in st.buf {
+        imut nl = st.buf.index_of("\n")
+        imut line = st.buf.slice(0, nl).trim()
+        st.buf = st.buf.slice(nl + 1)
+        if line.starts_with("\{") {
+          imut obj = lcode_os.json_parse(line, {})
+          imut msg_obj = get(obj, "message", {})
+          imut delta = str(get(msg_obj, "content", ""))
+          if delta != "" {
+            st.fullText += delta
+            ws_broadcast(&app, {
+              type: "copilot_stream",
+              streamId: st.streamId,
+              sessionId: st.sessionId,
+              kind: "delta",
+              delta: delta
+            })
+          }
+          if get(obj, "done", false) {
+            st.done = true
+            try { st.sock.close() } catch _ {}
+          }
+        }
+      }
+    }
+
+    if not st.done and not st.sock.is_open() {
+      // Flush any trailing JSON object without trailing newline
+      imut rem = st.buf.trim()
+      if rem.starts_with("\{") {
+        imut obj = lcode_os.json_parse(rem, {})
+        imut msg_obj = get(obj, "message", {})
+        imut delta = str(get(msg_obj, "content", ""))
+        if delta != "" {
+          st.fullText += delta
+          ws_broadcast(&app, {
+            type: "copilot_stream",
+            streamId: st.streamId,
+            sessionId: st.sessionId,
+            kind: "delta",
+            delta: delta
+          })
+        }
+      }
+      st.done = true
+    }
+
+    if st.done {
+      copilot_record_turn(app.workspace, st.sessionId, st.prompt, st.fullText, st.mode, st.model, st.refs, st.steps)
+      ws_broadcast(&app, {
+        type: "copilot_stream",
+        streamId: st.streamId,
+        sessionId: st.sessionId,
+        kind: "done",
+        text: st.fullText
+      })
+    }
+
+    app.copilot_streams[i] = st
+    i += 1
+  }
+
+  app.copilot_streams = app.copilot_streams.filter(fn(s) => not s.done)
+}
