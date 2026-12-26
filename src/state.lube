@@ -1,0 +1,101 @@
+// state.lube - Persistent User & Workspace state, Settings, Keybindings (~/.lcode/)
+import fs
+import sys
+import lcode_os
+
+fn lcode_home_dir(): str {
+  imut home = sys.env("HOME", "/tmp")
+  imut dir = "{home}/.lcode"
+  if not fs.exists(dir) { fs.make_dir(dir) }
+  if not fs.exists("{dir}/User") { fs.make_dir("{dir}/User") }
+  if not fs.exists("{dir}/extensions") { fs.make_dir("{dir}/extensions") }
+  return dir
+}
+
+fn default_settings(): Object {
+  return {
+    "workbench.colorTheme": "Default Dark Modern",
+    "workbench.iconTheme": "vs-seti",
+    "workbench.sideBar.location": "left",
+    "workbench.statusBar.visible": true,
+    "workbench.activityBar.location": "default",
+    "workbench.startupEditor": "welcomePage",
+    "editor.fontSize": 13,
+    "editor.fontFamily": "'SF Mono', Menlo, Monaco, 'Cascadia Code', Consolas, monospace",
+    "editor.lineHeight": 20,
+    "editor.tabSize": 2,
+    "editor.insertSpaces": true,
+    "editor.wordWrap": "off",
+    "editor.minimap.enabled": true,
+    "editor.lineNumbers": "on",
+    "editor.renderWhitespace": "selection",
+    "editor.cursorBlinking": "blink",
+    "editor.cursorStyle": "line",
+    "editor.bracketPairColorization.enabled": true,
+    "editor.autoClosingBrackets": "always",
+    "editor.formatOnSave": false,
+    "files.autoSave": "off",
+    "files.autoSaveDelay": 1000,
+    "files.exclude": {"**/.git": true, "**/.DS_Store": true},
+    "terminal.integrated.fontSize": 12,
+    "terminal.integrated.fontFamily": "'SF Mono', Menlo, Monaco, monospace",
+    "terminal.integrated.defaultProfile.osx": "zsh",
+    "terminal.integrated.scrollback": 5000,
+    "lube.path": "/Volumes/1tb_External/dev/lube/lube"
+  }
+}
+
+fn load_user_settings(): Object {
+  imut base = default_settings()
+  imut p = "{lcode_home_dir()}/User/settings.json"
+  if not fs.exists(p) {
+    write_file(p, lcode_os.json_stringify(base, true) + "\n")
+    return base
+  }
+  mut merged = base
+  try {
+    imut parsed = lcode_os.json_parse(read_file(p), {})
+    if type(parsed) == "Object" {
+      for k, v in parsed { merged[k] = v }
+    }
+  } catch _ {}
+  return merged
+}
+
+fn save_user_settings(settings: Object) {
+  imut p = "{lcode_home_dir()}/User/settings.json"
+  write_file(p, lcode_os.json_stringify(settings, true) + "\n")
+}
+
+fn load_keybindings(): List {
+  imut p = "{lcode_home_dir()}/User/keybindings.json"
+  if not fs.exists(p) {
+    write_file(p, "// Place your key bindings in this file to override the defaults\n[\n]\n")
+    return []
+  }
+  try {
+    imut parsed = lcode_os.json_parse(read_file(p), [])
+    if type(parsed) == "List" { return parsed }
+  } catch _ {}
+  return []
+}
+
+fn load_recent_workspaces(): List {
+  imut p = "{lcode_home_dir()}/User/recent.json"
+  if not fs.exists(p) { return [] }
+  try {
+    imut parsed = lcode_os.json_parse(read_file(p), [])
+    if type(parsed) == "List" { return parsed }
+  } catch _ {}
+  return []
+}
+
+fn add_recent_workspace(path: str) {
+  if path == "" { return }
+  mut rec = load_recent_workspaces().filter(fn(x) => x != path)
+  mut out = [path]
+  for x in rec {
+    if len(out) < 20 { out.push(x) }
+  }
+  write_file("{lcode_home_dir()}/User/recent.json", lcode_os.json_stringify(out, true) + "\n")
+}
