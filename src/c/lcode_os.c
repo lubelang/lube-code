@@ -1988,10 +1988,13 @@ static LubeValue fn_window_snapshot(LubeVM *vm, int argc, const LubeValue *argv)
     if (!mw || !mw->open) return lube->boolean(0);
 
     void *pool = ar_push();
-    /* Lock window content size to exact 1440x810 (16:9) before capturing so layout is 100% consistent */
+    /* Lock window content size to exact 1440x810 (16:9) before capturing so layout is 100% consistent, then restore */
     unsigned long smask = get_ulong(mw->win, "styleMask");
     CRect bounds = SEND(CRect(*)(id, SEL))(mw->webview, sel("bounds"));
+    CSize orig_sz = bounds.size;
+    int did_resize_for_snap = 0;
     if (!(smask & (1UL << 14)) && (fabs(bounds.size.w - win_w) > 0.5 || fabs(bounds.size.h - win_h) > 0.5)) {
+        did_resize_for_snap = 1;
         CSize target_sz = {win_w, win_h};
         SEND(void (*)(id, SEL, CSize))(mw->win, sel("setContentSize:"), target_sz);
         id until0 = SEND(id(*)(id, SEL, double))(cls("NSDate"), sel("dateWithTimeIntervalSinceNow:"), 0.06);
@@ -2070,6 +2073,10 @@ static LubeValue fn_window_snapshot(LubeVM *vm, int argc, const LubeValue *argv)
             send_obj(g_app, "sendEvent:", ev);
         }
         send_void(g_app, "updateWindows");
+    }
+    if (did_resize_for_snap && orig_sz.w > 100 && orig_sz.h > 100) {
+        SEND(void (*)(id, SEL, CSize))(mw->win, sel("setContentSize:"), orig_sz);
+        adjust_traffic_lights(mw->win);
     }
     ar_pop(pool);
     return lube->boolean(saved);

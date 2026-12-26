@@ -481,7 +481,7 @@ html.font-aliasing-none, html.font-aliasing-none body {
 .wb-sidebar {
   width: 260px;
   min-width: 150px;
-  max-width: 680px;
+  max-width: none;
   background: var(--sideBar-background);
   color: var(--sideBar-foreground);
   border-right: 1px solid var(--sideBar-border);
@@ -493,7 +493,7 @@ html.font-aliasing-none, html.font-aliasing-none body {
 .wb-auxbar {
   width: 310px;
   min-width: 170px;
-  max-width: 660px;
+  max-width: none;
   background: var(--sideBar-background);
   color: var(--sideBar-foreground);
   border-left: 1px solid var(--sideBar-border);
@@ -2712,8 +2712,10 @@ body.wb-is-dragging, body.wb-is-dragging * {
   background: var(--editor-background);
 }
 .agents-rail {
-  width: 278px;
-  min-width: 230px;
+  width: 260px;
+  min-width: 180px;
+  max-width: none;
+  flex-shrink: 0;
   background: var(--sideBar-background);
   border-right: 1px solid var(--sideBar-border);
   display: flex;
@@ -2801,6 +2803,18 @@ body.wb-is-dragging, body.wb-is-dragging * {
   background: rgba(128, 128, 128, 0.18);
   opacity: 0.82;
 }
+.agents-provider-split-btn {
+  opacity: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.agents-provider-row:hover .agents-provider-split-btn { opacity: 0.78; }
+.agents-provider-row:hover .agents-provider-split-btn:hover { opacity: 1; background: rgba(128, 128, 128, 0.25); }
 .agents-sessions-sec {
   flex: 1;
   min-height: 0;
@@ -2875,11 +2889,41 @@ body.wb-is-dragging, body.wb-is-dragging * {
   flex: 1;
   min-height: 0;
   width: 100%;
-  max-width: 920px;
-  margin: 0 auto;
+  max-width: none;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+}
+.agents-chat-pane {
+  flex: 1 1 0%;
+  min-width: 240px;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+.agents-pane-subbar {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--sideBar-background);
+  border-bottom: 1px solid var(--sideBar-border);
+  font-size: 12px;
+}
+.agents-pane-select {
+  height: 22px;
+  padding: 0 22px 0 7px;
+  font-size: 11.5px;
+  color: var(--editor-foreground);
+  background: var(--input-background);
+  border: 1px solid var(--input-border, rgba(128, 128, 128, 0.3));
+  border-radius: 4px;
+  outline: none;
+  cursor: pointer;
 }
 .agents-stage-inner .interactive-session,
 .agents-stage-inner .agy-shell,
@@ -2887,4 +2931,6 @@ body.wb-is-dragging, body.wb-is-dragging * {
 .agents-stage-inner .kimi-shell,
 .agents-stage-inner .chat-pane-wrap {
   background: var(--editor-background);
+  max-width: none;
+  width: 100%;
 }

@@ -77,6 +77,10 @@
     openWindows: [],
     agentsWindowMode: (() => { try { return new URLSearchParams(location.search).get("agents") === "1"; } catch (_) { return false; } })(),
     activeAgentProvider: "copilot",
+    agentsSplitProvider: "",
+    agentsSplitRatio: 0.5,
+    agentsRailVisible: true,
+    agentsRailWidth: 260,
     agentSessionFilter: "",
 
     navHistory: [],
@@ -824,6 +828,10 @@
       }
       case "workbench.action.switchWindow": openSwitchWindowPicker(); break;
       case "workbench.action.splitEditor": {
+        if (S.agentsWindowMode) {
+          toggleAgentsSplitPane();
+          break;
+        }
         if (S.groups.length < 2) {
           const cur = activeTab();
           const tabsCopy = cur ? [Object.assign({}, cur)] : [];
@@ -868,8 +876,13 @@
       case "workbench.view.debug": S.activeActivity = "debug"; S.sidebarVisible = true; renderWorkbench(); break;
       case "workbench.view.extensions":
         S.activeActivity = "extensions"; S.sidebarVisible = true; ensurePopularMarketplace(); renderWorkbench(); break;
-      case "workbench.action.toggleSidebarVisibility": S.sidebarVisible = !S.sidebarVisible; renderWorkbench(); break;
+      case "workbench.action.toggleSidebarVisibility":
+        if (S.agentsWindowMode) { S.agentsRailVisible = !S.agentsRailVisible; renderWorkbench(); break; }
+        S.sidebarVisible = !S.sidebarVisible;
+        renderWorkbench();
+        break;
       case "workbench.action.toggleAuxiliaryBar":
+        if (S.agentsWindowMode) { toggleAgentsSplitPane(); break; }
         S.auxVisible = !S.auxVisible;
         renderWorkbench();
         break;
@@ -3952,14 +3965,20 @@
       { id: "antigravity", label: "Google Antigravity", badge: "Swarm", icon: I.antigravityColor.replace('width="36" height="36"', 'width="16" height="16"') }
     ];
     const seenKinds = new Set(["copilot", "antigravity"]);
-    const allConts = [...(S.activityContainers || []), ...(S.secondaryContainers || [])];
+    const allConts = [...(S.activityContainers || []), ...(S.secondaryContainers || [])].sort((a, b) => {
+      const aWv = (a.views || []).some(v => v.viewType === "webview") ? 1 : 0;
+      const bWv = (b.views || []).some(v => v.viewType === "webview") ? 1 : 0;
+      return bWv - aWv;
+    });
     for (const vc of allConts) {
       if (!isGenuineCodingAgentContainer(vc)) continue;
       const sig = `${vc.id} ${vc.extId} ${vc.title}`.toLowerCase();
       if (sig.includes("copilot") || sig.includes("antigravity")) continue;
       const key = "vc:" + vc.id;
-      if (seenKinds.has(key)) continue;
+      const extDedupKey = "ext:" + String(vc.extId || vc.title || vc.id).toLowerCase();
+      if (seenKinds.has(key) || seenKinds.has(extDedupKey)) continue;
       seenKinds.add(key);
+      seenKinds.add(extDedupKey);
       if (sig.includes("claude")) seenKinds.add("claude");
       if (sig.includes("kimi")) seenKinds.add("kimi");
       if (sig.includes("ollama")) seenKinds.add("ollama");
@@ -4016,8 +4035,31 @@
     `).join("");
   }
 
-  function renderActiveAgentStageHtml() {
-    const p = S.activeAgentProvider || "copilot";
+  function pickComplementaryAgentProvider(primaryId) {
+    const providers = getCodingAgentProviders();
+    const diff = providers.find(p => p.id !== primaryId);
+    return diff ? diff.id : (primaryId === "copilot" ? "builtin:claude" : "copilot");
+  }
+
+  function toggleAgentsSplitPane(explicitSecondId) {
+    if (explicitSecondId) {
+      if (S.agentsSplitProvider === explicitSecondId) {
+        S.agentsSplitProvider = "";
+      } else {
+        S.agentsSplitProvider = explicitSecondId === S.activeAgentProvider
+          ? pickComplementaryAgentProvider(S.activeAgentProvider)
+          : explicitSecondId;
+      }
+    } else if (S.agentsSplitProvider) {
+      S.agentsSplitProvider = "";
+    } else {
+      S.agentsSplitProvider = pickComplementaryAgentProvider(S.activeAgentProvider);
+    }
+    renderWorkbench();
+  }
+
+  function renderActiveAgentStageHtml(provId) {
+    const p = provId || S.activeAgentProvider || "copilot";
     if (p === "copilot") {
       return renderCopilotNativeUI(true);
     }
@@ -4055,59 +4097,103 @@
   function renderAgentsWindowBodyHtml(gitChangesCount) {
     const providers = getCodingAgentProviders();
     const activeProv = providers.find(x => x.id === S.activeAgentProvider) || providers[0];
+    const hasSplit = !!(S.agentsSplitProvider && S.agentsSplitProvider !== activeProv.id);
+    const secondProv = hasSplit ? (providers.find(x => x.id === S.agentsSplitProvider) || providers.find(x => x.id !== activeProv.id)) : null;
     const cur = activeTab();
     const activePath = (cur && cur.kind === "code" && cur.path) ? cur.path : "";
+    const splitIconSm = I.split.replace('width="16" height="16"', 'width="13" height="13"');
+    const ratio = Math.max(0.15, Math.min(0.85, Number(S.agentsSplitRatio) || 0.5));
 
     return `
       <div class="agents-win-body">
-        <div class="agents-rail">
-          <div class="agents-rail-hdr">
-            <div class="agents-rail-title-row">
-              <span class="agents-rail-brand">
-                ${I.agentsOpener || I.agentCube}
-                <span>Agents</span>
-              </span>
-              <span style="font-size:11px;opacity:0.62;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(S.workspaceName)}</span>
-            </div>
-            <button class="agents-new-session-btn" id="btn-agwin-new-session">
-              ${I.plus}
-              <span>New Agent Session</span>
-            </button>
-          </div>
-          <div class="agents-providers-sec">
-            <div class="agents-sec-lbl">Coding Agents</div>
-            ${providers.map(pr => `
-              <div class="agents-provider-row ${pr.id === activeProv.id ? "active" : ""}" data-agwin-prov="${esc(pr.id)}">
-                <span style="display:inline-flex;align-items:center">${pr.icon}</span>
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(pr.label)}</span>
-                ${pr.badge ? `<span class="agents-provider-badge">${esc(pr.badge)}</span>` : ""}
+        ${S.agentsRailVisible !== false ? `
+          <div class="agents-rail" id="agents-rail" style="width:${S.agentsRailWidth || 260}px">
+            <div class="agents-rail-hdr">
+              <div class="agents-rail-title-row">
+                <span class="agents-rail-brand">
+                  ${I.agentsOpener || I.agentCube}
+                  <span>Agents</span>
+                </span>
+                <span style="font-size:11px;opacity:0.62;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(S.workspaceName)}</span>
               </div>
-            `).join("")}
-          </div>
-          <div class="agents-sessions-sec">
-            <div class="agents-sec-lbl">Workspace Sessions</div>
-            <div class="vs-input-wrap">
-              <input id="agwin-session-filter" class="vs-input" placeholder="Filter agent sessions..." value="${esc(S.agentSessionFilter)}" />
+              <button class="agents-new-session-btn" id="btn-agwin-new-session">
+                ${I.plus}
+                <span>New Agent Session</span>
+              </button>
             </div>
-            <div class="agents-sessions-scroll" id="agents-sessions-scroll">
-              ${renderAgentsSessionRowsHtml()}
+            <div class="agents-providers-sec">
+              <div class="agents-sec-lbl">Coding Agents</div>
+              ${providers.map(pr => `
+                <div class="agents-provider-row ${(pr.id === activeProv.id || (secondProv && pr.id === secondProv.id)) ? "active" : ""}" data-agwin-prov="${esc(pr.id)}">
+                  <span style="display:inline-flex;align-items:center">${pr.icon}</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(pr.label)}</span>
+                  ${pr.badge ? `<span class="agents-provider-badge">${esc(pr.badge)}</span>` : ""}
+                  <span class="agents-provider-split-btn" data-agwin-split-prov="${esc(pr.id)}" title="Open ${esc(pr.label)} Side-by-Side">${splitIconSm}</span>
+                </div>
+              `).join("")}
+            </div>
+            <div class="agents-sessions-sec">
+              <div class="agents-sec-lbl">Workspace Sessions</div>
+              <div class="vs-input-wrap">
+                <input id="agwin-session-filter" class="vs-input" placeholder="Filter agent sessions..." value="${esc(S.agentSessionFilter)}" />
+              </div>
+              <div class="agents-sessions-scroll" id="agents-sessions-scroll">
+                ${renderAgentsSessionRowsHtml()}
+              </div>
             </div>
           </div>
-        </div>
+          <div class="sash-v" id="agents-rail-sash" title="Drag to resize Agents sidebar (double-click to reset)"></div>
+        ` : ""}
         <div class="agents-stage">
           <div class="agents-stage-topbar">
             <div class="agents-stage-meta">
-              <span style="font-weight:600;display:inline-flex;align-items:center;gap:6px">${activeProv.icon} <span>${esc(activeProv.label)}</span></span>
+              <span class="icon-btn" id="btn-agwin-toggle-rail" title="Toggle Agents Sidebar (⌘B)">${S.agentsRailVisible !== false ? I.sidebarLeftOn : I.sidebarLeftOff}</span>
+              <span style="font-weight:600;display:inline-flex;align-items:center;gap:6px">${activeProv.icon} <span>${esc(activeProv.label)}${secondProv ? ` + ${secondProv.label}` : ""}</span></span>
               <span class="agents-stage-chip">${I.branch} <span>${esc(S.git.branch || "main")}${gitChangesCount > 0 ? ` · ${gitChangesCount} changed` : ""}</span></span>
               ${activePath ? `<span class="agents-stage-chip">${I.fileIcon(activePath, false)} <span>${esc(activePath)}</span></span>` : ""}
             </div>
-            <button class="agents-open-editor-btn" id="btn-agwin-open-editor" title="Focus Code Editor Window">
-              ${I.files.replace('width="24" height="24"', 'width="14" height="14"')}
-              <span>Open in Editor</span>
-            </button>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button class="agents-open-editor-btn" id="btn-agwin-split" title="${secondProv ? "Close Split Chat Pane (⌘\\)" : "Split Chat Right — Two Side-by-Side Chats (⌘\\)"}">
+                ${I.split.replace('width="16" height="16"', 'width="14" height="14"')}
+                <span>${secondProv ? "Single Chat" : "Split Chat"}</span>
+              </button>
+              <button class="agents-open-editor-btn" id="btn-agwin-open-editor" title="Focus Code Editor Window">
+                ${I.files.replace('width="24" height="24"', 'width="14" height="14"')}
+                <span>Open in Editor</span>
+              </button>
+            </div>
           </div>
           <div class="agents-stage-inner" id="agents-stage-mount">
-            ${renderActiveAgentStageHtml()}
+            <div class="agents-chat-pane" id="agents-pane-left" style="flex:${secondProv ? ratio : 1} 1 0%">
+              ${secondProv ? `
+                <div class="agents-pane-subbar">
+                  <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600">${activeProv.icon} <span>Left Chat</span></span>
+                  <select class="agents-pane-select" id="agwin-left-prov-select">
+                    ${providers.filter(p => p.id !== secondProv.id).map(p => `<option value="${esc(p.id)}" ${p.id === activeProv.id ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
+                  </select>
+                </div>
+              ` : ""}
+              <div style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">
+                ${renderActiveAgentStageHtml(activeProv.id)}
+              </div>
+            </div>
+            ${secondProv ? `
+              <div class="sash-v" id="agents-split-sash" title="Drag to resize side-by-side chats (double-click for 50/50)"></div>
+              <div class="agents-chat-pane" id="agents-pane-right" style="flex:${1 - ratio} 1 0%;border-left:1px solid var(--sideBar-border)">
+                <div class="agents-pane-subbar">
+                  <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600">${secondProv.icon} <span>Right Chat</span></span>
+                  <div style="display:inline-flex;align-items:center;gap:4px">
+                    <select class="agents-pane-select" id="agwin-right-prov-select">
+                      ${providers.filter(p => p.id !== activeProv.id).map(p => `<option value="${esc(p.id)}" ${p.id === secondProv.id ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
+                    </select>
+                    <span class="icon-btn" id="btn-agwin-close-right" title="Close Right Chat Pane">${I.close}</span>
+                  </div>
+                </div>
+                <div style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">
+                  ${renderActiveAgentStageHtml(secondProv.id)}
+                </div>
+              </div>
+            ` : ""}
           </div>
         </div>
       </div>
@@ -4143,12 +4229,126 @@
         }
       };
     }
-    document.querySelectorAll("[data-agwin-prov]").forEach(el => {
-      el.onclick = () => {
-        S.activeAgentProvider = el.dataset.agwinProv;
-        renderWorkbench();
+    document.querySelectorAll("[data-agwin-split-prov]").forEach(el => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        const pid = el.dataset.agwinSplitProv;
+        if (pid === S.activeAgentProvider) {
+          toggleAgentsSplitPane();
+        } else {
+          S.agentsSplitProvider = pid;
+          renderWorkbench();
+        }
       };
     });
+    document.querySelectorAll("[data-agwin-prov]").forEach(el => {
+      el.onclick = (e) => {
+        if (e.target.closest("[data-agwin-split-prov]")) return;
+        const pid = el.dataset.agwinProv;
+        if (e.shiftKey || e.metaKey) {
+          if (pid !== S.activeAgentProvider) S.agentsSplitProvider = pid;
+        } else {
+          if (S.agentsSplitProvider === pid) S.agentsSplitProvider = S.activeAgentProvider;
+          S.activeAgentProvider = pid;
+        }
+        renderWorkbench();
+      };
+      el.oncontextmenu = (e) => {
+        e.preventDefault();
+        const pid = el.dataset.agwinProv;
+        S.ctxMenu = {
+          x: e.clientX,
+          y: e.clientY,
+          items: [
+            { label: "Open in Main Chat Pane", action: () => { if (S.agentsSplitProvider === pid) S.agentsSplitProvider = S.activeAgentProvider; S.activeAgentProvider = pid; renderWorkbench(); } },
+            { label: "Open Side-by-Side (Right Pane)", accel: "⌘\\", action: () => { if (pid === S.activeAgentProvider) toggleAgentsSplitPane(); else { S.agentsSplitProvider = pid; renderWorkbench(); } } }
+          ]
+        };
+        renderOverlays();
+      };
+    });
+    const togRailBtn = document.getElementById("btn-agwin-toggle-rail");
+    if (togRailBtn) togRailBtn.onclick = () => { S.agentsRailVisible = S.agentsRailVisible === false; renderWorkbench(); };
+    const splitBtn = document.getElementById("btn-agwin-split");
+    if (splitBtn) splitBtn.onclick = () => toggleAgentsSplitPane();
+    const closeRightBtn = document.getElementById("btn-agwin-close-right");
+    if (closeRightBtn) closeRightBtn.onclick = () => { S.agentsSplitProvider = ""; renderWorkbench(); };
+    const leftSel = document.getElementById("agwin-left-prov-select");
+    if (leftSel) leftSel.onchange = () => { S.activeAgentProvider = leftSel.value; renderWorkbench(); };
+    const rightSel = document.getElementById("agwin-right-prov-select");
+    if (rightSel) rightSel.onchange = () => { S.agentsSplitProvider = rightSel.value; renderWorkbench(); };
+
+    const railSash = document.getElementById("agents-rail-sash");
+    if (railSash) {
+      railSash.onmousedown = (e) => {
+        e.preventDefault();
+        railSash.classList.add("dragging");
+        document.body.classList.add("sash-dragging-v");
+        const startX = e.clientX, startW = S.agentsRailWidth || 260;
+        const onMove = (ev) => {
+          const rawW = startW + (ev.clientX - startX);
+          if (rawW < 95) {
+            S.agentsRailVisible = false;
+            onUp();
+            renderWorkbench();
+            return;
+          }
+          S.agentsRailWidth = Math.max(180, Math.min(Math.max(420, window.innerWidth - 360), rawW));
+          const rl = document.getElementById("agents-rail");
+          if (rl) rl.style.width = S.agentsRailWidth + "px";
+          syncLiveWebviewBounds();
+        };
+        const onUp = () => {
+          railSash.classList.remove("dragging");
+          document.body.classList.remove("sash-dragging-v");
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      };
+      railSash.ondblclick = () => {
+        S.agentsRailWidth = 260;
+        const rl = document.getElementById("agents-rail");
+        if (rl) rl.style.width = "260px";
+        syncLiveWebviewBounds();
+      };
+    }
+
+    const agSplitSash = document.getElementById("agents-split-sash");
+    const stageMount = document.getElementById("agents-stage-mount");
+    if (agSplitSash && stageMount) {
+      const leftP = document.getElementById("agents-pane-left");
+      const rightP = document.getElementById("agents-pane-right");
+      agSplitSash.onmousedown = (e) => {
+        e.preventDefault();
+        agSplitSash.classList.add("dragging");
+        document.body.classList.add("sash-dragging-v");
+        const onMove = (ev) => {
+          const rect = stageMount.getBoundingClientRect();
+          if (rect.width < 320) return;
+          const r = Math.max(0.15, Math.min(0.85, (ev.clientX - rect.left) / rect.width));
+          S.agentsSplitRatio = r;
+          if (leftP) leftP.style.flex = `${r} 1 0%`;
+          if (rightP) rightP.style.flex = `${1 - r} 1 0%`;
+          syncLiveWebviewBounds();
+        };
+        const onUp = () => {
+          agSplitSash.classList.remove("dragging");
+          document.body.classList.remove("sash-dragging-v");
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      };
+      agSplitSash.ondblclick = () => {
+        S.agentsSplitRatio = 0.5;
+        if (leftP) leftP.style.flex = "0.5 1 0%";
+        if (rightP) rightP.style.flex = "0.5 1 0%";
+        syncLiveWebviewBounds();
+      };
+    }
     const filt = document.getElementById("agwin-session-filter");
     if (filt) {
       filt.oninput = () => {
@@ -4203,6 +4403,23 @@
           const rec = liveWebviews.get(vid);
           if (rec) rec.loadedGen = 0;
           requestExtensionWebviewResolve(eid, vid, true);
+        };
+      });
+      stage.querySelectorAll("[data-wv-subtab]").forEach(el => {
+        el.onclick = (e) => {
+          e.stopPropagation();
+          S.activeContainerSubView[el.dataset.wvVc] = el.dataset.wvSubtab;
+          renderWorkbench();
+        };
+      });
+      stage.querySelectorAll("[data-open-extdetail]").forEach(el => {
+        el.onclick = (e) => {
+          e.stopPropagation();
+          const found = S.extensions.find(x => x.id === el.dataset.openExtdetail);
+          if (found) {
+            S.agentsWindowMode = false;
+            openExtensionDetailTab(found);
+          }
         };
       });
       stage.querySelectorAll("[data-cmd]").forEach(el => {
@@ -6405,7 +6622,8 @@
             renderWorkbench();
             return;
           }
-          S.sidebarWidth = Math.max(150, Math.min(680, rawW));
+          const maxSbW = Math.max(320, window.innerWidth - (S.activityBarVisible ? 48 : 0) - (S.auxVisible ? S.auxWidth : 0) - 80);
+          S.sidebarWidth = Math.max(150, Math.min(maxSbW, rawW));
           const sb = document.getElementById("wb-sidebar");
           if (sb) sb.style.width = S.sidebarWidth + "px";
           syncLiveWebviewBounds();
@@ -6435,7 +6653,15 @@
         document.body.classList.add("sash-dragging-v");
         const startX = e.clientX, startW = S.auxWidth;
         const onMove = (ev) => {
-          S.auxWidth = Math.max(180, Math.min(660, startW - (ev.clientX - startX)));
+          const rawAuxW = startW - (ev.clientX - startX);
+          if (rawAuxW < 85) {
+            S.auxVisible = false;
+            onUp();
+            renderWorkbench();
+            return;
+          }
+          const maxAuxW = Math.max(320, window.innerWidth - (S.activityBarVisible ? 48 : 0) - (S.sidebarVisible ? S.sidebarWidth : 0) - 80);
+          S.auxWidth = Math.max(180, Math.min(maxAuxW, rawAuxW));
           const ab = document.getElementById("wb-auxbar");
           if (ab) ab.style.width = S.auxWidth + "px";
           syncLiveWebviewBounds();

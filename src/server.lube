@@ -401,7 +401,7 @@ fn open_or_focus_agents_window(&app): Object {
   mut ws_name = app.workspace.split("/")[-1]
   if ws_name == "" { ws_name = app.workspace }
   imut url = "http://127.0.0.1:{app.port}/?agents=1"
-  imut wid = lcode_os.window_open(url, "Agents — {ws_name} — Lube Code", 1320, 810)
+  imut wid = lcode_os.window_open(url, "Agents — {ws_name} — Lube Code", 1680, 920)
   app.agents_win_id = wid
   imut theme_id = get(app.settings, "workbench.colorTheme", "Default Dark Modern")
   imut theme = resolve_theme(theme_id, get(app, "ext_themes", []))
