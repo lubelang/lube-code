@@ -18,7 +18,7 @@ import tempfile
 import time
 import urllib.request
 
-ROOT = "/Volumes/1tb_External/dev/lube-code"
+ROOT = os.environ.get("LCODE_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LCODE_BIN = os.path.join(ROOT, "lcode")
 TARGET_FILE = os.path.join(ROOT, "src", "main.lube")
 VSCODE_APP = "/Applications/Visual Studio Code.app"
