@@ -193,7 +193,7 @@ imut LPOST_SHOTS = [
     tag: "Foundation NSURLSessionWebSocketTask · Live Frame Log",
     img: "/assets/shots/lube-post-websocket.png",
     cmd: "ws:// & wss:// + text/event-stream",
-    desc: "Connect to ws:// and wss:// endpoints with custom auth headers, compose JSON or binary frames with dynamic {{$timestamp}} variables, and inspect bidirectional traffic in real time."
+    desc: "Connect to ws:// and wss:// endpoints with custom auth headers, compose JSON or binary frames with dynamic \{\{$timestamp\}\} variables, and inspect bidirectional traffic in real time."
   },
   {
     title: "Automated Collection Runner & Newman-Compatible CLI (20/20 Assertions in 84 ms)",
