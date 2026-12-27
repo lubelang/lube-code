@@ -92,6 +92,13 @@ imut LLMS_FULL_TXT = build_llms_full_txt()
 // ============================================================================
 imut SHOWCASE_SHOTS = [
   {
+    title: "Dedicated Multi-Agent Window — Side-by-Side Copilot + Antigravity Swarm",
+    tag: "Agents Window · Split Live Chats · Shift+Cmd+A",
+    img: "/assets/shots/multi-agent-window.png",
+    cmd: "Window -> Open Agents Window",
+    desc: "Dedicated uncapped Agents Window running GitHub Copilot Agent and Google Antigravity Swarm side-by-side with unified workspace session history, Claude Code, Kimi Code, and Ollama Agent."
+  },
+  {
     title: "Antigravity + Live Streaming Copilot Agent + Retina Minimap",
     tag: "AI Agents · Dual Sidebars · 2x HiDPI Canvas",
     img: "/assets/shots/hero-antigravity-copilot.png",
@@ -166,6 +173,37 @@ imut LGIT_SHOTS = [
   }
 ]
 
+imut LPOST_SHOTS = [
+  {
+    title: "Lube Post (lpost) — Two-Pane Workbench, JavaScriptCore pm.* Chai Tests & Visualizer",
+    tag: "4.2 MB .app · 648 KB Binary · 110x Smaller than Electron Postman",
+    img: "/assets/shots/lube-post-hero.png",
+    cmd: "lpost",
+    desc: "100% Postman public workflow parity in pure C99 + Lube: libcurl HTTP/2 timings, 11 Auth modes, native JavaScriptCore pm.* Chai assertions, pm.visualizer SVG charts, and native Lube code generation."
+  },
+  {
+    title: "GraphQL Query Editor & Live __schema Introspection Explorer",
+    tag: "Multi-Protocol · HTTP/2 · GraphQL · gRPC",
+    img: "/assets/shots/lube-post-graphql.png",
+    cmd: "Fetch Schema (Introspect) -> Query",
+    desc: "One-click GraphQL __schema introspection populating live Queries, Mutations, and Object fields alongside split Query and JSON Variables editors."
+  },
+  {
+    title: "Real-Time Bidirectional WebSocket (RFC-6455) & SSE Streams",
+    tag: "Foundation NSURLSessionWebSocketTask · Live Frame Log",
+    img: "/assets/shots/lube-post-websocket.png",
+    cmd: "ws:// & wss:// + text/event-stream",
+    desc: "Connect to ws:// and wss:// endpoints with custom auth headers, compose JSON or binary frames with dynamic {{$timestamp}} variables, and inspect bidirectional traffic in real time."
+  },
+  {
+    title: "Automated Collection Runner & Newman-Compatible CLI (20/20 Assertions in 84 ms)",
+    tag: "lpost run collection.json -e env.json · CSV/JSON Data Files",
+    img: "/assets/shots/lube-post-runner.png",
+    cmd: "lpost run collection.json -e env.json -n 2",
+    desc: "Execute multi-iteration, data-driven API test suites in the desktop Runner or headlessly in CI via lpost run with pm.execution.setNextRequest branching."
+  }
+]
+
 // ============================================================================
 // 3. Unified Layout Chrome: Navigation, Page Header, Code Card & Footer
 // ============================================================================
@@ -197,6 +235,7 @@ fn site_nav(active_section) {
         a({class: active_cls(active_section == "explorer", "nav-link"),   href: "/explorer"},             "Explorer"),
         a({class: active_cls(active_section == "benchmarks", "nav-link"), href: "/benchmarks"},           "Benchmarks"),
         a({class: active_cls(active_section == "showcase", "nav-link"),   href: "/showcase"},             "Showcase"),
+        a({class: active_cls(active_section == "lube-post", "nav-link"),  href: "/lube-post"},            "Lube Post"),
         a({class: "nav-link", href: "https://github.com/lubelang/lube-git"}, "Lube Git"),
         a({class: "nav-link", href: "https://lubelang.org"}, "Lube"),
         a({class: "nav-cta",  href: "/docs/getting-started"}, "Get lcode"),
@@ -233,6 +272,8 @@ fn site_footer() {
         a({href: "/showcase"}, "Showcase"),
         a({href: "/llms.txt"}, "llms.txt"),
         a({href: "/install.sh"}, "install.sh"),
+        a({href: "/lube-post"}, "Lube Post"),
+        a({href: "/install-lpost.sh"}, "install-lpost.sh"),
         a({href: "https://github.com/lubelang/lube-git"}, "Lube Git"),
         a({href: "https://lubelang.org"}, "lubelang.org"),
         a({href: "https://github.com/lubelang/lube-code"}, "GitHub")
@@ -772,6 +813,20 @@ fn lgit_timelapse_video_frame() {
   )
 }
 
+fn lpost_timelapse_video_frame() {
+  return div({class: "ide-frame"},
+    div({class: "code-card-head"},
+      span({class: "code-title"}, "26-Step 1920x1080 Lube Post Timelapse — Pure Blank Screen (#1c1c1c) to 100% Postman Multi-Protocol Workbench"),
+      div({class: "timelapse-controls"},
+        button({type: "button", class: "mini-btn active", "data-vid-rate": "1"}, "1x"),
+        button({type: "button", class: "mini-btn", "data-vid-rate": "1.75"}, "1.75x"),
+        button({type: "button", class: "mini-btn", "data-vid-rate": "2.5"}, "2.5x")
+      )
+    ),
+    raw("<video class=\"timelapse-video\" controls muted loop playsinline preload=\"metadata\" poster=\"/assets/shots/lube-post-hero.png\"><source src=\"/assets/shots/lpost_timelapse.mp4\" type=\"video/mp4\"></video>")
+  )
+}
+
 // ============================================================================
 // 6. Pages: Minimalist Front Page (`/`) + Unified Subpages
 // ============================================================================
@@ -795,9 +850,10 @@ fn HomePage() {
               button({type: "button", class: "copy-btn", "data-copy": "curl -fsSL https://lubecode.org/install.sh | sh"}, "Copy")
             ),
             div({class: "hero-actions"},
-              a({class: "btn btn-primary",   href: "/docs/getting-started"}, "Install & CLI Guide"),
-              a({class: "btn btn-secondary", href: "/explorer"},             "Architecture Explorer"),
-              a({class: "text-link",         href: "/showcase"},             "Watch Timelapse ->")
+              a({class: "btn btn-primary",   href: "https://github.com/lubelang/lube-code/releases/tag/v0.1.0"}, "Download macOS .dmg (2.4 MB)"),
+              a({class: "btn btn-secondary", href: "/docs/getting-started"},                                     "Install & CLI Guide"),
+              a({class: "btn btn-secondary", href: "/explorer"},                                                 "Architecture Explorer"),
+              a({class: "text-link",         href: "/showcase"},                                                 "Watch Timelapse ->")
             )
           ),
           div({class: "ide-frame"},
@@ -891,6 +947,37 @@ fn HomePage() {
                 img({class: "ide-hero-shot", src: "/assets/shots/lube-git-dark.png", alt: "Lube Git (lgit) native GitHub Desktop client built in Lube and pure C99"})
               )
             )
+          ),
+
+          div({id: "lube-post", class: "sub-block"},
+            div({class: "hero-grid"},
+              div({class: "hero-copy"},
+                div({class: "eyebrow"}, "Companion Native API Client · 4.2 MB .app · 110x Smaller"),
+                h2({class: "page-title"}, "Lube Post (lpost) — 100% of Postman in Lube + pure C99."),
+                p({class: "hero-lead"},
+                  "Test HTTP/2, GraphQL (with live __schema introspection), WebSockets, SSE, and gRPC in a 648 KB compiled binary and 4.2 MB macOS app (vs 465 MB Electron Postman). Includes 11 Auth modes, native JavaScriptCore pm.* Chai assertions, Visualizer charts, Local Mock Server, OpenAPI 3.0 / cURL importers, 11-language code generation, and Newman-compatible lpost run CLI."
+                ),
+                div({class: "install-box"},
+                  div({class: "install-cmd"},
+                    span({class: "install-prompt"}, "$"),
+                    span("curl -fsSL https://lubecode.org/install-lpost.sh | sh")
+                  ),
+                  button({type: "button", class: "copy-btn", "data-copy": "curl -fsSL https://lubecode.org/install-lpost.sh | sh"}, "Copy")
+                ),
+                div({class: "hero-actions"},
+                  a({class: "btn btn-primary",   href: "https://github.com/lubelang/lube-post/releases/tag/v0.1.0"}, "Download Lube Post v0.1.0 (.dmg, 3.6 MB)"),
+                  a({class: "btn btn-secondary", href: "/lube-post"},                                                "Explore Lube Post & Timelapse"),
+                  a({class: "btn btn-secondary", href: "https://github.com/lubelang/lube-post"},                     "GitHub (lubelang/lube-post)")
+                )
+              ),
+              div({class: "ide-frame"},
+                div({class: "code-card-head"},
+                  span({class: "code-title"}, "lpost — Two-Pane Workbench, pm.* Chai Tests, Visualizer & Native Lube Codegen"),
+                  span({class: "code-lang"}, "4.2 MB .app")
+                ),
+                img({class: "ide-hero-shot", src: "/assets/shots/lube-post-hero.png", alt: "Lube Post (lpost) native Postman API client built in Lube and pure C99"})
+              )
+            )
           )
         )
       )
@@ -958,6 +1045,29 @@ fn ShowcasePage() {
             div({class: "sub-block"},
               div({class: "showcase-grid"},
                 LGIT_SHOTS.map(fn(it) => article({class: "shot-card"},
+                  div({class: "shot-img-wrap"},
+                    img({src: it.img, alt: it.title})
+                  ),
+                  div({class: "shot-body"},
+                    span({class: "tag"}, it.tag),
+                    h3(it.title),
+                    p(it.desc),
+                    div({class: "shot-cmd"}, "$ " + it.cmd)
+                  )
+                ))
+              )
+            )
+          ),
+          div({id: "lube-post", class: "sub-block"},
+            div({class: "sub-block-head"},
+              div({class: "eyebrow"}, "Companion API Workbench & CLI · lubelang/lube-post"),
+              h2("Lube Post (lpost) — 26-step blank-screen timelapse & multi-protocol gallery"),
+              p("Evolving live under lube --hot from a pure blank #1c1c1c canvas into a complete 4.2 MB native Postman client & headless runner (~110x smaller than Electron Postman).")
+            ),
+            lpost_timelapse_video_frame(),
+            div({class: "sub-block"},
+              div({class: "showcase-grid"},
+                LPOST_SHOTS.map(fn(it) => article({class: "shot-card"},
                   div({class: "shot-img-wrap"},
                     img({src: it.img, alt: it.title})
                   ),
@@ -1071,6 +1181,92 @@ fn DocsPage(slug) {
   )
 }
 
+fn LubePostPage() {
+  return div({class: "site-shell"},
+    site_nav("lube-post"),
+    main({class: "site-main"},
+      section({class: "hero"},
+        div({class: "container hero-grid"},
+          div({class: "hero-copy"},
+            div({class: "eyebrow"}, "Pure C99 · libcurl HTTP/2 · JavaScriptCore pm.* · 4.2 MB .app"),
+            h1({class: "hero-title"}, "Postman workflows. Zero Electron tax."),
+            p({class: "hero-lead"},
+              "Lube Post (lpost) recreates 100% of Postman's publicly available features from scratch in Lube and zero-dependency C99 — HTTP/2, GraphQL + Introspection, WebSockets, SSE, gRPC, 11 Auth modes, Chai pm.test assertions, Visualizer charts, Local Mock Servers, OpenAPI 3.0 / cURL importers, and a Newman-compatible lpost run CLI."
+            ),
+            div({class: "install-box"},
+              div({class: "install-cmd"},
+                span({class: "install-prompt"}, "$"),
+                span("curl -fsSL https://lubecode.org/install-lpost.sh | sh")
+              ),
+              button({type: "button", class: "copy-btn", "data-copy": "curl -fsSL https://lubecode.org/install-lpost.sh | sh"}, "Copy")
+            ),
+            div({class: "hero-actions"},
+              a({class: "btn btn-primary",   href: "https://github.com/lubelang/lube-post/releases/tag/v0.1.0"}, "Download macOS .dmg (3.6 MB)"),
+              a({class: "btn btn-secondary", href: "https://github.com/lubelang/lube-post"},                     "GitHub (lubelang/lube-post)"),
+              a({class: "text-link",         href: "#timelapse"},                                                "Watch 26-Step Blank-Screen Timelapse ->")
+            )
+          ),
+          div({class: "ide-frame"},
+            div({class: "code-card-head"},
+              span({class: "code-title"}, "lpost — Two-Pane Workbench, Visualizer Charts & Native Lube Codegen"),
+              span({class: "code-lang"}, "94.8 MB RSS · 4.2 MB .app")
+            ),
+            img({class: "ide-hero-shot", src: "/assets/shots/lube-post-hero.png", alt: "Lube Post native API workbench"})
+          )
+        )
+      ),
+      section({class: "metrics-section"},
+        div({class: "container"},
+          div({class: "stat-strip"},
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "4.2 MB"),
+              div({class: "stat-label"}, "Signed macOS .app (110x smaller than 465 MB Electron Postman)")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "648 KB"),
+              div({class: "stat-label"}, "Standalone lpost binary + 155 KB C99 libcurl/JSC/WebKit plugin")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "41 ms"),
+              div({class: "stat-label"}, "Full 8-request + 10-assertion headless lpost run CLI execution")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "47 / 47"),
+              div({class: "stat-label"}, "Verified E2E checks across REST, GraphQL, WS, SSE, gRPC & 11 Auth modes")
+            )
+          )
+        )
+      ),
+      section({id: "timelapse", class: "page-body"},
+        div({class: "container"},
+          div({class: "sub-block-head"},
+            div({class: "eyebrow"}, "Live Hot-Reload Progression · lube --hot src/main.lube"),
+            h2("26-step 1920x1080 timelapse starting from a pure blank UI screen"),
+            p("Every frame captured live at uniform 1920x1080 resolution while evolving Lube Post from an empty #1c1c1c canvas into the complete multi-protocol API workbench.")
+          ),
+          lpost_timelapse_video_frame(),
+          div({class: "sub-block"},
+            div({class: "showcase-grid"},
+              LPOST_SHOTS.map(fn(it) => article({class: "shot-card"},
+                div({class: "shot-img-wrap"},
+                  img({src: it.img, alt: it.title})
+                ),
+                div({class: "shot-body"},
+                  span({class: "tag"}, it.tag),
+                  h3(it.title),
+                  p(it.desc),
+                  div({class: "shot-cmd"}, "$ " + it.cmd)
+                )
+              ))
+            )
+          )
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
 // ============================================================================
 // 7. Smoke Test Mode (`--smoke-test`) & Production Lube Web Server
 // ============================================================================
@@ -1078,10 +1274,14 @@ if smoke_test {
   imut home_html  = html(HomePage())
   imut show_html  = html(ShowcasePage())
   imut bench_html = html(BenchmarksPage())
+  imut lpost_html = html(LubePostPage())
   assert(contains(home_html, "VS Code workflows. Zero Electron tax."), "home hero missing")
   assert(contains(home_html, "Lube Git (lgit)"), "lube-git missing on home")
+  assert(contains(home_html, "Lube Post (lpost)"), "lube-post missing on home")
   assert(contains(show_html, "lcode_timelapse.mp4"), "timelapse missing")
   assert(contains(show_html, "lgit_timelapse.mp4"), "lgit timelapse missing")
+  assert(contains(show_html, "lpost_timelapse.mp4"), "lpost timelapse missing")
+  assert(contains(lpost_html, "Postman workflows. Zero Electron tax."), "lpost page hero missing")
   assert(contains(bench_html, "417x") or contains(bench_html, "0.6x"), "benchmarks missing")
   assert(contains(LLMS_TXT, "# Lube Code"), "llms.txt header missing")
   assert(len(LLMS_FULL_TXT) > 15000, "llms-full.txt bundle incomplete")
@@ -1130,6 +1330,11 @@ app.get("/install.sh", fn(req) => {
   body: read_file(PUBLIC_DIR + "/install.sh")
 })
 
+app.get("/install-lpost.sh", fn(req) => {
+  type: "text/x-shellscript; charset=utf-8",
+  body: read_file(PUBLIC_DIR + "/install-lpost.sh")
+})
+
 app.get("/llms.txt", fn(req) => {
   type: "text/plain; charset=utf-8",
   body: LLMS_TXT
@@ -1143,7 +1348,7 @@ app.get("/llms-full.txt", fn(req) => {
 app.get("/robots.txt", fn(req) => "User-agent: *\nAllow: /\nSitemap: https://lubecode.org/sitemap.xml\n")
 
 app.get("/sitemap.xml", fn(req) {
-  mut urls = ["/", "/explorer", "/showcase", "/benchmarks", "/llms.txt", "/llms-full.txt",
+  mut urls = ["/", "/lube-post", "/explorer", "/showcase", "/benchmarks", "/llms.txt", "/llms-full.txt",
               "/docs/getting-started", "/docs/architecture",
               "/docs/extensions-and-ai", "/docs/benchmarks"]
   mut xml = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
@@ -1174,7 +1379,19 @@ app.page("/lab", fn(req) => ExplorerPage(), {
 })
 
 app.page("/showcase", fn(req) => ShowcasePage(), {
-  title: "43-Step Timelapse & Workbench Gallery — Lube Code (lcode)",
+  title: "Timelapse & Workbench Gallery — Lube Code, Lube Git & Lube Post",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/lube-post", fn(req) => LubePostPage(), {
+  title: "Lube Post (lpost) — 4.2 MB Native Postman API Client & CLI Built in Lube & Pure C99",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/post", fn(req) => LubePostPage(), {
+  title: "Lube Post (lpost) — 4.2 MB Native Postman API Client & CLI Built in Lube & Pure C99",
   styles: PAGE_ASSETS.styles,
   scripts: PAGE_ASSETS.scripts
 })
