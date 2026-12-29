@@ -145,7 +145,7 @@ imut SHOWCASE_SHOTS = [
 imut LGIT_SHOTS = [
   {
     title: "Lube Git (lgit) — Primer Dark Unified Diff & Partial Line Staging",
-    tag: "3.9 MB .app · 568 KB Binary · 382 Vector Octicons",
+    tag: "2.93 MB .app · 584 KB Binary · 3.70 ms CLI · 382 Vector Octicons",
     img: "/assets/shots/lube-git-dark.png",
     cmd: "lgit /path/to/repo",
     desc: "100% GitHub Desktop (v4.0.1) chrome, repository/branch/push toolbar, context-invariant partial hunk & single-line staging, Co-authored-by trailers, and Shift+Cmd+A Open in Lube Code."
@@ -176,7 +176,7 @@ imut LGIT_SHOTS = [
 imut LPOST_SHOTS = [
   {
     title: "Lube Post (lpost) — Two-Pane Workbench, JavaScriptCore pm.* Chai Tests & Visualizer",
-    tag: "4.2 MB .app · 648 KB Binary · 110x Smaller than Electron Postman",
+    tag: "3.06 MB .app · 665 KB Binary · 152x Smaller than Electron Postman",
     img: "/assets/shots/lube-post-hero.png",
     cmd: "lpost",
     desc: "100% Postman public workflow parity in pure C99 + Lube: libcurl HTTP/2 timings, 11 Auth modes, native JavaScriptCore pm.* Chai assertions, pm.visualizer SVG charts, and native Lube code generation."
@@ -207,7 +207,7 @@ imut LPOST_SHOTS = [
 imut LOFFICE_SHOTS = [
   {
     title: "Lube Office Suite (loffice) — PowerPoint 16:9 DrawingML Studio & Microsoft 365 Copilot",
-    tag: "4.4 MB .app · 829 KB Binary · 100% ECMA-376 .docx / .xlsx / .pptx",
+    tag: "3.34 MB .app · 829 KB Binary · 4.28 ms CLI · 100% ECMA-376 .docx / .xlsx / .pptx",
     img: "/assets/shots/lube-office-hero.png",
     cmd: "loffice",
     desc: "Unified Microsoft 365-compatible suite in pure C99 + Lube: Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OneNote, Outlook (.ics/.eml), native vector PDF export, and M365 Copilot."
@@ -294,7 +294,7 @@ fn site_footer() {
     div({class: "container footer-inner"},
       div({class: "footer-meta"},
         span({class: "footer-brand"}, "Lube Code (lcode)"),
-        span(" · 3.44 MB Runtime · Pure C99 + Lube · Served live by Lube "),
+        span(" · 2.54 MB .app (1.92 MB Core) · Pure C99 + Lube 0.1.1 · Served live by Lube "),
         code("web")
       ),
       div({class: "footer-links"},
@@ -337,14 +337,14 @@ fn render_workbench_lab(tab, ed_key, cli_key, layer_key, theme_key, h) {
     mut ed = {
       name: "VS Code (Stock Electron)",
       disk: "1,433.7 MB",
-      ratio: "417x larger than lcode (3.44 MB full runtime)",
-      cli: "244.9 - 460.4 ms (code --list-extensions) vs 4.95 ms (50x+ faster in lcode)",
+      ratio: "564x larger than lcode.app (2.54 MB signed .app · 1.92 MB core runtime)",
+      cli: "244.9 - 460.4 ms (code --list-extensions) vs 4.90 ms (50x+ faster in lcode)",
       ram: "2,295.3 MB across 60 Electron processes vs 176.6 MB across 4 processes in lcode (13x less RAM)",
       exts: "100% VS Code Extensions & Webviews (lcode boots Node-free until an imperative JS view activates)",
       hot: "Full Electron rebuild & reload vs sub-50ms stateful lube --hot",
       code: "// Stock VS Code spawns ~60 Chromium/V8 helper processes (~2.3 GB RSS).
-// Lube Code boots 100% Node-free (lazy on-demand Extension Host = 0 MB Node RSS):
-//   lcode (Lube VM + lcode_os.dylib)    91.67 MB
+// Lube Code 0.1.1 boots 100% Node-free (compact 64 B + 16 B/field VM objects):
+//   lcode (Lube 0.1.1 VM + lcode_os)    91.67 MB  (32 KB Mach-O __DATA BSS)
 //   com.apple.WebKit.WebContent         43.52 MB
 //   com.apple.WebKit.GPU                28.25 MB
 //   com.apple.WebKit.Networking         13.12 MB
@@ -355,23 +355,23 @@ fn render_workbench_lab(tab, ed_key, cli_key, layer_key, theme_key, h) {
       ed = {
         name: "RSCode v1.151.0.5 (Rust + GPUI + Bun)",
         disk: "387.0 MB (/Applications/RSCode.app)",
-        ratio: "112.5x larger on disk than lcode (3.44 MB runtime)",
-        cli: "rscode --list-extensions 25.4 ms vs lcode 4.95 ms -> 5.4x faster",
+        ratio: "152x larger on disk than Lube Code.app (2.54 MB signed .app)",
+        cli: "rscode --list-extensions 25.4 ms vs lcode 4.90 ms -> 5.2x faster",
         ram: "~150-220 MiB (RSCode) vs 176.6 MB (lcode 57 exts, 0 MB Node at start)",
         exts: "Both run unmodified VS Code extensions (RSCode bundles Bun; lcode runs Node-free until needed)",
         hot: "Multi-minute Cargo compile & restart vs 276 ms build + live lube --hot HMR",
-        code: "// Head-to-head on Apple Silicon against installed RSCode.app (387 MB):
-//   lcode --version          4.12 ms  vs  rscode --version         12.42 ms (3.0x faster)
-//   lcode --list-extensions  4.95 ms  vs  rscode --list-extensions 25.40 ms (5.4x faster)
+        code: "// Head-to-head on Apple M5 against installed RSCode.app (387 MB):
+//   lcode --version          4.21 ms  vs  rscode --version         12.42 ms (3.0x faster)
+//   lcode --list-extensions  4.90 ms  vs  rscode --list-extensions 25.40 ms (5.2x faster)
 //
-// Powered by Lube v0.1.0 (--build --native --fast), beating rustc -C opt-level=3
-// across 10 / 10 benchmarks (0.6x-0.7x geometric mean)."
+// Powered by Lube v0.1.1 (--build --native --fast): 2.15x faster than Cargo Fat-LTO
+// on 6-package apps, 0.7x geo mean vs rustc -O3, and lower RSS on 8 / 10 benchmarks."
       }
     } else if ed_key == "sidex" {
       ed = {
         name: "SideX (Rust Tauri v2 + Code-OSS)",
         disk: "~31.0 MB",
-        ratio: "9.0x larger than lcode (3.44 MB total with zero Monaco bundle)",
+        ratio: "12.2x larger than Lube Code.app (2.54 MB signed .app · 1.92 MB core)",
         cli: "~200-500 ms window init (lcode opens native NSWindow in 151.9 ms)",
         ram: "~50-90 MB empty shell / ~250-400 MB once Node extension sidecar boots",
         exts: "Both use OS WebView + Node sidecar so VS Code Webviews render natively",
@@ -379,14 +379,14 @@ fn render_workbench_lab(tab, ed_key, cli_key, layer_key, theme_key, h) {
         code: "// SideX wraps upstream Microsoft Code-OSS (Monaco) inside Tauri v2 (~31 MB).
 // Lube Code is a 100% clean-room implementation (~16.4k LoC total):
 //   - Zero TypeScript / Webpack / Vite build step
-//   - 783 KB standalone executable (./lcode)
+//   - 939 KB standalone executable (./lcode) + 4 tree-shaken C99 plugins (243 KB)
 //   - 100% pure inline <svg> icon engine (zero codicon.ttf font)"
       }
     } else if ed_key == "zed" {
       ed = {
         name: "Zed (Rust + Custom GPUI)",
         disk: "~75.0 MB (50-100 MB)",
-        ratio: "21.8x larger on disk than lcode (3.44 MB)",
+        ratio: "29.5x larger on disk than Lube Code.app (2.54 MB)",
         cli: "Sub-second GPU window (lcode opens NSWindow in 151.9 ms, ready in 332 ms)",
         ram: "~150-300 MB baseline (176.6 MB in lcode with 57 VS Code extensions)",
         exts: "Zed uses custom WASM plugins ONLY — cannot mount VS Code Webview UIs (Antigravity/Claude/Copilot)",
@@ -401,8 +401,8 @@ fn render_workbench_lab(tab, ed_key, cli_key, layer_key, theme_key, h) {
       ed = {
         name: "Lapce (Rust + Floem wgpu/tiny-skia)",
         disk: "~35.0 MB (20-50 MB)",
-        ratio: "10.2x larger on disk than lcode (3.44 MB)",
-        cli: "< 500 ms native launch (lcode: 151.9 ms window / 4.12 ms CLI)",
+        ratio: "13.8x larger on disk than Lube Code.app (2.54 MB)",
+        cli: "< 500 ms native launch (lcode: 151.9 ms window / 4.21 ms CLI)",
         ram: "~50-150 MB idle (WASI only) vs 176.6 MB in lcode with 57 VS Code extensions",
         exts: "Lapce supports WASI plugins + LSP only — zero VS Code .vsix JS/Webview compatibility",
         hot: "Rust compile-link cycle vs live function hot-patching in .lube",
@@ -666,21 +666,21 @@ fn benchmark_bars_view() {
   return div({class: "bench-grid"},
     div({class: "bench-card"},
       h3("Installed Disk Footprint on macOS (Smaller = Better)"),
-      p({class: "bench-sub"}, "Measured via du -sh on Apple Silicon against installed .app bundles"),
+      p({class: "bench-sub"}, "Measured via du -sk on Apple M5 after plugin tree-shaking & resource deduplication"),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("Lube Code (lcode · 783 KB binary)"), span("3.44 MB (417x smaller)")),
+        div({class: "bar-meta"}, span("Lube Code.app (1.92 MB core · 939 KB bin)"), span("2.54 MB (564x smaller)")),
         div({class: "bar-track"}, div({class: "bar-fill w-2"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("SideX (Rust Tauri v2 + Code-OSS)"), span("~31.0 MB")),
+        div({class: "bar-meta"}, span("SideX (Rust Tauri v2 + Code-OSS)"), span("~31.0 MB (12x larger)")),
         div({class: "bar-track"}, div({class: "bar-fill muted w-7"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("Zed (Rust + GPUI)"), span("~75.0 MB")),
+        div({class: "bar-meta"}, span("Zed (Rust + GPUI)"), span("~75.0 MB (30x larger)")),
         div({class: "bar-track"}, div({class: "bar-fill muted w-14"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("RSCode.app v1.151 (Rust + Bun)"), span("387.0 MB (112x larger)")),
+        div({class: "bar-meta"}, span("RSCode.app v1.151 (Rust + Bun)"), span("387.0 MB (152x larger)")),
         div({class: "bar-track"}, div({class: "bar-fill muted w-27"}))
       ),
       div({class: "bar-row"},
@@ -689,18 +689,18 @@ fn benchmark_bars_view() {
       )
     ),
     div({class: "bench-card"},
-      h3("CLI & Micro Startup Latency (Apple Silicon)"),
-      p({class: "bench-sub"}, "Measured head-to-head against rustc -O3, rscode, and code"),
+      h3("CLI & Desktop Suite Cold Startup (Apple M5)"),
+      p({class: "bench-sub"}, "15-run min/median cold CLI startup across all 5 rebuilt Lube 0.1.1 apps"),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("Lube --native --fast hello (48.8 KB)"), span("0.80 ms CPU / 1.31 ms wall")),
+        div({class: "bar-meta"}, span("ltext / lgit / loffice --version"), span("3.69 ms / 3.70 ms / 4.28 ms")),
         div({class: "bar-track"}, div({class: "bar-fill w-2"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("lcode --list-extensions (57 exts)"), span("4.95 ms min / 5.04 ms med")),
+        div({class: "bar-meta"}, span("lcode --list-extensions (57 exts)"), span("4.90 ms min / 5.00 ms med (22.4 MB)")),
         div({class: "bar-track"}, div({class: "bar-fill w-4"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("rscode --list-extensions (Rust)"), span("25.40 ms min (5.4x slower)")),
+        div({class: "bar-meta"}, span("rscode --list-extensions (Rust)"), span("25.40 ms min (5.2x slower · 35.3 MB)")),
         div({class: "bar-track"}, div({class: "bar-fill muted w-18"}))
       ),
       div({class: "bar-row"},
@@ -709,14 +709,14 @@ fn benchmark_bars_view() {
       )
     ),
     div({class: "bench-card"},
-      h3("Full Process-Tree Memory (RSS, 57 Extensions)"),
-      p({class: "bench-sub"}, "Lazy Extension Host = 0 MB Node RSS until an imperative JS plugin view opens"),
+      h3("Runtime Memory & Compact Object Density (RSS)"),
+      p({class: "bench-sub"}, "64 B ObjMap + 16 B/field classes (-59.3% OOP RAM) + 16-32 KB demand-paged __DATA"),
       div({class: "bar-row"},
         div({class: "bar-meta"}, span("lcode Full Tree (4 procs, Node-free)"), span("176.56 MB RSS (13x less)")),
         div({class: "bar-track"}, div({class: "bar-fill w-8"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("lcode + Active Node ExtHost (on demand)"), span("257.55 MB RSS")),
+        div({class: "bar-meta"}, span("lgit / lpost Desktop Process RSS"), span("~92 MB / 94.8 MB RSS (vs 650-790 MB)")),
         div({class: "bar-track"}, div({class: "bar-fill w-11"}))
       ),
       div({class: "bar-row"},
@@ -725,22 +725,22 @@ fn benchmark_bars_view() {
       )
     ),
     div({class: "bench-card"},
-      h3("Lube v0.1.0 --native --fast vs. rustc -C opt-level=3"),
-      p({class: "bench-sub"}, "10 / 10 benchmarks beat -O3 Rust (0.6x-0.7x geo mean) + less RAM on 8 / 10"),
+      h3("Lube v0.1.1 vs. Rust (rustc -O3 & Cargo Fat-LTO)"),
+      p({class: "bench-sub"}, "Wins 4/5 large-app benchmarks, smaller binaries on 5/5 & lower RSS on 8/10 vs_rust"),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("maps (30.2 MB vs 75.5 MB Rust)"), span("0.4x of Rust (2.8x faster)")),
+        div({class: "bar-meta"}, span("6-Pkg App vs Cargo Fat-LTO (2.89 MB RSS)"), span("59.2 vs 127.4 ms (2.15x faster)")),
         div({class: "bar-track"}, div({class: "bar-fill w-40"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("loop & trees"), span("0.5x of Rust (2.0x faster)")),
+        div({class: "bar-meta"}, span("8-Core SharedBuf vs Safe Rust Arc<RwLock>"), span("15.8 vs 35.6 ms (2.25x faster)")),
         div({class: "bar-track"}, div({class: "bar-fill w-50"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("sieve & strings"), span("0.6x of Rust (1.7x faster)")),
+        div({class: "bar-meta"}, span("maps (30.2 vs 75.5 MB) & 131K Arena (02a)"), span("3.26x & 1.16x faster (-35% RAM)")),
         div({class: "bar-track"}, div({class: "bar-fill w-60"}))
       ),
       div({class: "bar-row"},
-        div({class: "bar-meta"}, span("Rust Baseline (rustc -C opt-level=3)"), span("1.0x reference")),
+        div({class: "bar-meta"}, span("Rust Baseline (rustc -O3 / Cargo lto=\"fat\")"), span("1.0x reference")),
         div({class: "bar-track"}, div({class: "bar-fill muted w-100"}))
       )
     )
@@ -751,24 +751,60 @@ fn comparison_table_view() {
   return raw("<div class=\"table-scroll cmp-wrap\"><table class=\"cmp-table\">
     <thead>
       <tr>
-        <th>Editor</th>
+        <th>Editor / Suite App</th>
         <th>Core Stack</th>
-        <th>Installed Size</th>
+        <th>Signed .app Size</th>
         <th>CLI / Cold Window</th>
         <th>Memory (RSS)</th>
-        <th>VS Code Exts &amp; Webviews</th>
+        <th>Plugins &amp; Ecosystem</th>
         <th>Build &amp; Live HMR</th>
       </tr>
     </thead>
     <tbody>
       <tr class=\"row-hi\">
         <td><strong>Lube Code (lcode)</strong></td>
-        <td>Lube v0.1.0 + C99 + WKWebView</td>
-        <td>3.44 MB (783 KB bin)</td>
-        <td>4.1 ms CLI / 152 ms win</td>
-        <td>176.6 MB (258 MB w/ lazy Node)</td>
-        <td>Yes (Node-free boot + lazy host.js)</td>
+        <td>Lube v0.1.1 + C99 + WKWebView</td>
+        <td><strong>2.54 MB</strong> (1.92 MB core · 939 KB bin)</td>
+        <td>4.21 ms CLI / 152 ms win</td>
+        <td>176.6 MB (22.4 MB CLI)</td>
+        <td>57+ VS Code Exts + Webviews (Node-free boot)</td>
         <td>276 ms build · lube --hot &lt; 50 ms</td>
+      </tr>
+      <tr class=\"row-hi\">
+        <td><strong>Lube Git (lgit)</strong></td>
+        <td>Lube v0.1.1 + C99 + WKWebView</td>
+        <td><strong>2.93 MB</strong> (584 KB bin · 386x &lt; Electron)</td>
+        <td>3.70 ms CLI</td>
+        <td>~92 MB (19.8 MB CLI)</td>
+        <td>100% GitHub Desktop v4 + 382 Octicons</td>
+        <td>&lt; 250 ms build · lube --hot &lt; 50 ms</td>
+      </tr>
+      <tr class=\"row-hi\">
+        <td><strong>Lube Post (lpost)</strong></td>
+        <td>Lube v0.1.1 + C99 + libcurl + JSC</td>
+        <td><strong>3.06 MB</strong> (665 KB bin · 152x &lt; Postman)</td>
+        <td>5.60 ms CLI (41 ms 8-req run)</td>
+        <td>94.8 MB (21.9 MB CLI)</td>
+        <td>HTTP/2, GraphQL, WS, SSE, gRPC, Chai pm.*</td>
+        <td>&lt; 260 ms build · lube --hot &lt; 50 ms</td>
+      </tr>
+      <tr class=\"row-hi\">
+        <td><strong>Lube Text (ltext)</strong></td>
+        <td>Lube v0.1.1 + C99 dlopen + JSC</td>
+        <td><strong>3.19 MB</strong> (519 KB bin · 16 KB __DATA)</td>
+        <td>3.69 ms CLI (7.87 ms 100K ln)</td>
+        <td>19.3 MB CLI · 60 FPS 100K ln</td>
+        <td>29 us C99 .dylib + JSC Notepad++ Plugins</td>
+        <td>&lt; 250 ms build · lube --hot &lt; 50 ms</td>
+      </tr>
+      <tr class=\"row-hi\">
+        <td><strong>Lube Office (loffice)</strong></td>
+        <td>Lube v0.1.1 + C99 PKZIP/XML + JSC</td>
+        <td><strong>3.34 MB</strong> (829 KB bin · &gt;1,000x smaller)</td>
+        <td>4.28 ms CLI</td>
+        <td>20.8 MB CLI</td>
+        <td>Word .docx, Excel .xlsx (300+ fns), PPTX, PDF</td>
+        <td>&lt; 280 ms build · lube --hot &lt; 50 ms</td>
       </tr>
       <tr>
         <td>RSCode v1.151</td>
@@ -780,39 +816,21 @@ fn comparison_table_view() {
         <td>Multi-min Cargo · No HMR</td>
       </tr>
       <tr>
-        <td>SideX</td>
-        <td>Rust (Tauri v2) + Code-OSS</td>
-        <td>~31 MB</td>
-        <td>~200 - 500 ms win</td>
-        <td>~50-90 MB idle (~250+ MB w/ exts)</td>
-        <td>Yes (Node sidecar)</td>
-        <td>Cargo + TS bundle · No HMR</td>
-      </tr>
-      <tr>
-        <td>Lapce</td>
-        <td>Rust + Floem (wgpu)</td>
-        <td>~20 - 50 MB</td>
-        <td>&lt; 500 ms</td>
-        <td>~50 - 150 MB idle</td>
-        <td>No (WASI plugins only)</td>
+        <td>SideX / Lapce / Zed</td>
+        <td>Rust (Tauri v2 / Floem / GPUI)</td>
+        <td>~31 MB / ~35 MB / ~75 MB</td>
+        <td>~200 - 1,000 ms win</td>
+        <td>~50 - 300 MB idle</td>
+        <td>SideX: Node; Lapce/Zed: WASI/WASM only</td>
         <td>Cargo recompile · No HMR</td>
       </tr>
       <tr>
-        <td>Zed</td>
-        <td>Rust + GPUI (GPU-only)</td>
-        <td>~50 - 100 MB</td>
-        <td>~400 - 1,000 ms</td>
-        <td>~150 - 300 MB idle</td>
-        <td>No (WASM only, no Webviews)</td>
-        <td>Multi-min Cargo · No HMR</td>
-      </tr>
-      <tr>
-        <td>VS Code (Stock)</td>
+        <td>VS Code / Postman / GH Desktop</td>
         <td>Electron (Chromium + Node)</td>
-        <td>1,433.7 MB (.app)</td>
+        <td>1,433.7 MB / 465 MB / 1,130 MB</td>
         <td>106 - 460 ms CLI / 2 - 12s</td>
-        <td>~800 MB - 2,295 MB (60 procs)</td>
-        <td>Yes (Reference)</td>
+        <td>~650 MB - 2,295 MB (60 procs)</td>
+        <td>Reference Electron Desktop Apps</td>
         <td>Multi-min yarn · No HMR</td>
       </tr>
     </tbody>
@@ -885,10 +903,10 @@ fn HomePage() {
       section({class: "hero"},
         div({class: "container hero-grid"},
           div({class: "hero-copy"},
-            div({class: "eyebrow"}, "Pure C99 · Native WKWebView · 3.44 MB Runtime"),
+            div({class: "eyebrow"}, "Pure C99 · Native WKWebView · 2.54 MB .app (1.92 MB Core)"),
             h1({class: "hero-title"}, "VS Code workflows. Zero Electron tax."),
             p({class: "hero-lead"},
-              "Lube Code (lcode) rebuilds Visual Studio Code from scratch in Lube and pure C99 — delivering real POSIX terminals, 100% vector SVG icons, and unmodified VS Code extensions (Antigravity, Copilot Chat, Claude Code) in a 783 KB binary."
+              "Lube Code (lcode) rebuilds Visual Studio Code from scratch in Lube 0.1.1 and pure C99 — delivering real POSIX terminals, 100% vector SVG icons, and unmodified VS Code extensions (Antigravity, Copilot Chat, Claude Code) in a 2.54 MB signed macOS .app (564x smaller than Electron VS Code)."
             ),
             div({class: "install-box"},
               div({id: "install-line", class: "install-cmd"},
@@ -918,16 +936,16 @@ fn HomePage() {
         div({class: "container"},
           div({class: "stat-strip"},
             div({class: "stat-cell"},
-              div({class: "stat-val"}, "3.44 MB"),
-              div({class: "stat-label"}, "Full runtime (417x smaller than Electron VS Code, 112x smaller than RSCode.app)")
+              div({class: "stat-val"}, "2.54 MB"),
+              div({class: "stat-label"}, "Signed macOS .app · 1.92 MB core (564x smaller than VS Code, 152x smaller than RSCode)")
             ),
             div({class: "stat-cell"},
-              div({class: "stat-val"}, "4.12 ms"),
-              div({class: "stat-label"}, "Cold CLI startup (5.4x faster than Rust rscode, 50x+ faster than code)")
+              div({class: "stat-val"}, "4.21 ms"),
+              div({class: "stat-label"}, "Cold CLI startup · 4.90 ms w/ 57 exts (5.2x faster than Rust rscode, 50x+ vs code)")
             ),
             div({class: "stat-cell"},
               div({class: "stat-val"}, "176.6 MB"),
-              div({class: "stat-label"}, "Full process-tree RSS across 57 extensions with 0 MB Node at boot")
+              div({class: "stat-label"}, "Full process-tree RSS across 57 extensions (64 B compact VM objects, 0 MB Node boot)")
             ),
             div({class: "stat-cell"},
               div({class: "stat-val"}, "< 50 ms"),
@@ -969,10 +987,10 @@ fn HomePage() {
           div({id: "lube-git", class: "sub-block"},
             div({class: "hero-grid"},
               div({class: "hero-copy"},
-                div({class: "eyebrow"}, "Companion Native App · 3.9 MB .app · 290x Smaller"),
+                div({class: "eyebrow"}, "Companion Native App · 2.93 MB .app · 386x Smaller"),
                 h2({class: "page-title"}, "Lube Git (lgit) — GitHub Desktop in Lube + pure C99."),
                 p({class: "hero-lead"},
-                  "Pair Lube Code with Lube Git (lgit): a 100% GitHub Desktop (v4.0.1) clone in a 568 KB compiled binary and 3.9 MB macOS app (vs 1.1 GB Electron GitHub Desktop). Features partial line staging, Unified/Split & 4-mode Image diffs, interactive conflict resolution, GitHub PRs/CI checks, and one-click Shift+Cmd+A Open in Lube Code."
+                  "Pair Lube Code with Lube Git (lgit): a 100% GitHub Desktop (v4.0.1) clone in a 584 KB compiled binary and 2.93 MB signed macOS app (vs 1.1 GB Electron GitHub Desktop, 3.70 ms cold CLI). Features partial line staging, Unified/Split & 4-mode Image diffs, interactive conflict resolution, GitHub PRs/CI checks, and one-click Shift+Cmd+A Open in Lube Code."
                 ),
                 div({class: "install-box"},
                   div({class: "install-cmd"},
@@ -990,7 +1008,7 @@ fn HomePage() {
               div({class: "ide-frame"},
                 div({class: "code-card-head"},
                   span({class: "code-title"}, "lgit — Primer Dark Diff, Partial Line Staging & Open in Lube Code"),
-                  span({class: "code-lang"}, "3.9 MB .app")
+                  span({class: "code-lang"}, "2.93 MB .app")
                 ),
                 img({class: "ide-hero-shot", src: "/assets/shots/lube-git-dark.png", alt: "Lube Git (lgit) native GitHub Desktop client built in Lube and pure C99"})
               )
@@ -1000,10 +1018,10 @@ fn HomePage() {
           div({id: "lube-post", class: "sub-block"},
             div({class: "hero-grid"},
               div({class: "hero-copy"},
-                div({class: "eyebrow"}, "Companion Native API Client · 4.2 MB .app · 110x Smaller"),
+                div({class: "eyebrow"}, "Companion Native API Client · 3.06 MB .app · 152x Smaller"),
                 h2({class: "page-title"}, "Lube Post (lpost) — 100% of Postman in Lube + pure C99."),
                 p({class: "hero-lead"},
-                  "Test HTTP/2, GraphQL (with live __schema introspection), WebSockets, SSE, and gRPC in a 648 KB compiled binary and 4.2 MB macOS app (vs 465 MB Electron Postman). Includes 11 Auth modes, native JavaScriptCore pm.* Chai assertions, Visualizer charts, Local Mock Server, OpenAPI 3.0 / cURL importers, 11-language code generation, and Newman-compatible lpost run CLI."
+                  "Test HTTP/2, GraphQL (with live __schema introspection), WebSockets, SSE, and gRPC in a 665 KB compiled binary and 3.06 MB signed macOS app (vs 465 MB Electron Postman). Includes 11 Auth modes, native JavaScriptCore pm.* Chai assertions, Visualizer charts, Local Mock Server, OpenAPI 3.0 / cURL importers, 11-language code generation, and Newman-compatible lpost run CLI."
                 ),
                 div({class: "install-box"},
                   div({class: "install-cmd"},
@@ -1021,7 +1039,7 @@ fn HomePage() {
               div({class: "ide-frame"},
                 div({class: "code-card-head"},
                   span({class: "code-title"}, "lpost — Two-Pane Workbench, pm.* Chai Tests, Visualizer & Native Lube Codegen"),
-                  span({class: "code-lang"}, "4.2 MB .app")
+                  span({class: "code-lang"}, "3.06 MB .app")
                 ),
                 img({class: "ide-hero-shot", src: "/assets/shots/lube-post-hero.png", alt: "Lube Post (lpost) native Postman API client built in Lube and pure C99"})
               )
@@ -1031,10 +1049,10 @@ fn HomePage() {
           div({id: "lube-office", class: "sub-block"},
             div({class: "hero-grid"},
               div({class: "hero-copy"},
-                div({class: "eyebrow"}, "Companion Native Office Suite · 4.4 MB .app · >1,000x Smaller"),
+                div({class: "eyebrow"}, "Companion Native Office Suite · 3.34 MB .app · >1,000x Smaller"),
                 h2({class: "page-title"}, "Lube Office Suite (loffice) — 100% Microsoft Office OOXML in Lube + pure C99."),
                 p({class: "hero-lead"},
-                  "Author, calculate, and present 100% ECMA-376 compatible Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OneNote, and Outlook (.ics/.eml) documents in an 829 KB compiled binary and 4.4 MB macOS app. Includes Automatic TOC, Mail Merge, Track Changes, 300+ Excel functions, Sparklines, Data Bars, PivotTables, Goal Seek, JavaScriptCore Office Scripts, Morph transitions, Presenter View, vector PDF export, and M365 Copilot."
+                  "Author, calculate, and present 100% ECMA-376 compatible Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OneNote, and Outlook (.ics/.eml) documents in an 829 KB compiled binary and 3.34 MB signed macOS app (4.28 ms cold CLI). Includes Automatic TOC, Mail Merge, Track Changes, 300+ Excel functions, Sparklines, Data Bars, PivotTables, Goal Seek, JavaScriptCore Office Scripts, Morph transitions, Presenter View, vector PDF export, and M365 Copilot."
                 ),
                 div({class: "install-box"},
                   div({class: "install-cmd"},
@@ -1052,7 +1070,7 @@ fn HomePage() {
               div({class: "ide-frame"},
                 div({class: "code-card-head"},
                   span({class: "code-title"}, "loffice — Word (.docx) · Excel (.xlsx) · PowerPoint (.pptx) · M365 Copilot"),
-                  span({class: "code-lang"}, "4.4 MB .app")
+                  span({class: "code-lang"}, "3.34 MB .app")
                 ),
                 img({class: "ide-hero-shot", src: "/assets/shots/lube-office-hero.png", alt: "Lube Office Suite (loffice) native Microsoft 365 OOXML compatible suite built in Lube and pure C99"})
               )
@@ -1290,7 +1308,7 @@ fn LubePostPage() {
       section({class: "hero"},
         div({class: "container hero-grid"},
           div({class: "hero-copy"},
-            div({class: "eyebrow"}, "Pure C99 · libcurl HTTP/2 · JavaScriptCore pm.* · 4.2 MB .app"),
+            div({class: "eyebrow"}, "Pure C99 · libcurl HTTP/2 · JavaScriptCore pm.* · 3.06 MB .app"),
             h1({class: "hero-title"}, "Postman workflows. Zero Electron tax."),
             p({class: "hero-lead"},
               "Lube Post (lpost) recreates 100% of Postman's publicly available features from scratch in Lube and zero-dependency C99 — HTTP/2, GraphQL + Introspection, WebSockets, SSE, gRPC, 11 Auth modes, Chai pm.test assertions, Visualizer charts, Local Mock Servers, OpenAPI 3.0 / cURL importers, and a Newman-compatible lpost run CLI."
@@ -1311,7 +1329,7 @@ fn LubePostPage() {
           div({class: "ide-frame"},
             div({class: "code-card-head"},
               span({class: "code-title"}, "lpost — Two-Pane Workbench, Visualizer Charts & Native Lube Codegen"),
-              span({class: "code-lang"}, "94.8 MB RSS · 4.2 MB .app")
+              span({class: "code-lang"}, "94.8 MB RSS · 3.06 MB .app")
             ),
             img({class: "ide-hero-shot", src: "/assets/shots/lube-post-hero.png", alt: "Lube Post native API workbench"})
           )
@@ -1321,12 +1339,12 @@ fn LubePostPage() {
         div({class: "container"},
           div({class: "stat-strip"},
             div({class: "stat-cell"},
-              div({class: "stat-val"}, "4.2 MB"),
-              div({class: "stat-label"}, "Signed macOS .app (110x smaller than 465 MB Electron Postman)")
+              div({class: "stat-val"}, "3.06 MB"),
+              div({class: "stat-label"}, "Signed macOS .app (152x smaller than 465 MB Electron Postman)")
             ),
             div({class: "stat-cell"},
-              div({class: "stat-val"}, "648 KB"),
-              div({class: "stat-label"}, "Standalone lpost binary + 155 KB C99 libcurl/JSC/WebKit plugin")
+              div({class: "stat-val"}, "665 KB"),
+              div({class: "stat-label"}, "Standalone lpost binary + C99 libcurl/JSC/WebKit plugin (16 KB __DATA)")
             ),
             div({class: "stat-cell"},
               div({class: "stat-val"}, "41 ms"),
@@ -1376,7 +1394,7 @@ fn LubeOfficePage() {
       section({class: "hero"},
         div({class: "container hero-grid"},
           div({class: "hero-copy"},
-            div({class: "eyebrow"}, "Pure C99 · ECMA-376 OPC PKZIP + XML · JavaScriptCore · 4.4 MB .app"),
+            div({class: "eyebrow"}, "Pure C99 · ECMA-376 OPC PKZIP + XML · JavaScriptCore · 3.34 MB .app"),
             h1({class: "hero-title"}, "Microsoft Office workflows. Zero Electron tax."),
             p({class: "hero-lead"},
               "Lube Office Suite (loffice) delivers 100% ECMA-376 / ISO/IEC 29500 compatible Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OneNote, and Outlook (.ics/.eml) in Lube + zero-dependency pure C99 — featuring 300+ Excel functions, Sparklines, Data Bars, PivotTables, Goal Seek, JavaScriptCore Office Scripts, Automatic TOC, Mail Merge, Track Changes, Morph transitions, Presenter View, native vector PDF export, and M365 Copilot."
@@ -1397,7 +1415,7 @@ fn LubeOfficePage() {
           div({class: "ide-frame"},
             div({class: "code-card-head"},
               span({class: "code-title"}, "loffice — Word (.docx) · Excel (.xlsx) · PowerPoint (.pptx) · M365 Copilot"),
-              span({class: "code-lang"}, "829 KB Binary · 4.4 MB .app")
+              span({class: "code-lang"}, "829 KB Binary · 3.34 MB .app")
             ),
             img({class: "ide-hero-shot", src: "/assets/shots/lube-office-hero.png", alt: "Lube Office Suite native Microsoft 365 workbench"})
           )
@@ -1407,7 +1425,7 @@ fn LubeOfficePage() {
         div({class: "container"},
           div({class: "stat-strip"},
             div({class: "stat-cell"},
-              div({class: "stat-val"}, "4.4 MB"),
+              div({class: "stat-val"}, "3.34 MB"),
               div({class: "stat-label"}, "Signed macOS .app (>1,000x smaller than legacy desktop office suites)")
             ),
             div({class: "stat-cell"},
@@ -1474,7 +1492,7 @@ if smoke_test {
   assert(contains(show_html, "loffice_timelapse.mp4"), "loffice timelapse missing")
   assert(contains(lpost_html, "Postman workflows. Zero Electron tax."), "lpost page hero missing")
   assert(contains(loffice_html, "Microsoft Office workflows. Zero Electron tax."), "loffice page hero missing")
-  assert(contains(bench_html, "417x") or contains(bench_html, "0.6x"), "benchmarks missing")
+  assert(contains(bench_html, "564x") or contains(bench_html, "2.54 MB"), "benchmarks missing")
   assert(contains(LLMS_TXT, "# Lube Code"), "llms.txt header missing")
   assert(len(LLMS_FULL_TXT) > 15000, "llms-full.txt bundle incomplete")
   for g in DOC_GUIDES {
@@ -1612,7 +1630,7 @@ app.get("/sitemap.xml", fn(req) {
 })
 
 app.page("/", fn(req) => HomePage(), {
-  title: "Lube Code (lcode) — 3.44 MB Native VS Code IDE Built in Lube & Pure C99",
+  title: "Lube Code (lcode) — 2.54 MB Native VS Code IDE Built in Lube & Pure C99",
   styles: PAGE_ASSETS.styles,
   scripts: PAGE_ASSETS.scripts
 })
@@ -1636,25 +1654,25 @@ app.page("/showcase", fn(req) => ShowcasePage(), {
 })
 
 app.page("/lube-office", fn(req) => LubeOfficePage(), {
-  title: "Lube Office Suite (loffice) — 4.4 MB Native Microsoft Office 365 OOXML Suite Built in Lube & Pure C99",
+  title: "Lube Office Suite (loffice) — 3.34 MB Native Microsoft Office 365 OOXML Suite Built in Lube & Pure C99",
   styles: PAGE_ASSETS.styles,
   scripts: PAGE_ASSETS.scripts
 })
 
 app.page("/office", fn(req) => LubeOfficePage(), {
-  title: "Lube Office Suite (loffice) — 4.4 MB Native Microsoft Office 365 OOXML Suite Built in Lube & Pure C99",
+  title: "Lube Office Suite (loffice) — 3.34 MB Native Microsoft Office 365 OOXML Suite Built in Lube & Pure C99",
   styles: PAGE_ASSETS.styles,
   scripts: PAGE_ASSETS.scripts
 })
 
 app.page("/lube-post", fn(req) => LubePostPage(), {
-  title: "Lube Post (lpost) — 4.2 MB Native Postman API Client & CLI Built in Lube & Pure C99",
+  title: "Lube Post (lpost) — 3.06 MB Native Postman API Client & CLI Built in Lube & Pure C99",
   styles: PAGE_ASSETS.styles,
   scripts: PAGE_ASSETS.scripts
 })
 
 app.page("/post", fn(req) => LubePostPage(), {
-  title: "Lube Post (lpost) — 4.2 MB Native Postman API Client & CLI Built in Lube & Pure C99",
+  title: "Lube Post (lpost) — 3.06 MB Native Postman API Client & CLI Built in Lube & Pure C99",
   styles: PAGE_ASSETS.styles,
   scripts: PAGE_ASSETS.scripts
 })

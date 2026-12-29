@@ -1,4 +1,5 @@
 # Lube Code (lcode) - 100% VS Code clone written from scratch in Lube + pure C99 plugin
+VERSION  ?= 0.1.1
 LUBE_DIR ?= /Volumes/1tb_External/dev/lube
 LUBE      = $(LUBE_DIR)/lube$(EXE)
 CC       ?= cc
@@ -6,6 +7,7 @@ CFLAGS   ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
 
 APP_BUNDLE ?= /Applications/Lube Code.app
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+REQ_PLUGINS := fs net sys lcode_os
 
 UNAME := $(shell uname -s 2>/dev/null)
 ARCH  := $(shell uname -m 2>/dev/null)
@@ -28,14 +30,20 @@ endif
 
 .PHONY: all plugin sync-plugins build app install uninstall hot clean
 
-all: plugin sync-plugins build
+all: build
 
 plugins:
 	mkdir -p plugins
 
 sync-plugins: | plugins
-	@for p in $(LUBE_DIR)/plugins/*$(PLUGIN_EXT); do \
-		if [ -f "$$p" ]; then cp -f "$$p" plugins/; fi; \
+	@for f in plugins/*$(PLUGIN_EXT); do \
+		[ -e "$$f" ] || continue; \
+		case "$$f" in */lcode_os$(PLUGIN_EXT)) ;; *) rm -f "$$f" ;; esac; \
+	done
+	@for name in fs net sys; do \
+		if [ -f "$(LUBE_DIR)/plugins/$${name}$(PLUGIN_EXT)" ]; then \
+			cp -f "$(LUBE_DIR)/plugins/$${name}$(PLUGIN_EXT)" plugins/; \
+		fi; \
 	done
 
 plugin: plugins/lcode_os$(PLUGIN_EXT)
@@ -43,27 +51,31 @@ plugin: plugins/lcode_os$(PLUGIN_EXT)
 plugins/lcode_os$(PLUGIN_EXT): src/c/lcode_os.c | plugins
 	$(CC) $(CFLAGS) $(PLUGIN_FLAGS) -I$(LUBE_DIR)/src -o $@ $< $(OS_LIBS)
 
-build: plugin sync-plugins
+build: sync-plugins plugin
 	rm -rf .build_plugins && mkdir -p .build_plugins
 	cp -f plugins/*$(PLUGIN_EXT) .build_plugins/
 	rm -f plugins/lcode_os$(PLUGIN_EXT)
 	LUBE_PLUGINS=".build_plugins" LUBE_SRC="$(LUBE_DIR)/src" $(LUBE) --build --small src/main.lube -o lcode$(EXE)
+	cp -f .build_plugins/lcode_os$(PLUGIN_EXT) plugins/
 	rm -rf .build_plugins
 	chmod +x lcode$(EXE)
 
 app: build
 ifeq ($(UNAME),Darwin)
-	rm -rf "$(APP_BUNDLE)/Contents/MacOS/plugins" "$(APP_BUNDLE)/Contents/_CodeSignature"
+	rm -rf "$(APP_BUNDLE)/Contents/MacOS/plugins" "$(APP_BUNDLE)/Contents/lib/lube/plugins" "$(APP_BUNDLE)/Contents/_CodeSignature"
 	mkdir -p "$(APP_BUNDLE)/Contents/MacOS"
 	mkdir -p "$(APP_BUNDLE)/Contents/lib/lube/plugins"
 	mkdir -p "$(APP_BUNDLE)/Contents/Resources/app/bin"
 	cp -f lcode "$(APP_BUNDLE)/Contents/MacOS/LubeCode"
 	chmod +x "$(APP_BUNDLE)/Contents/MacOS/LubeCode"
-	cp -f plugins/*$(PLUGIN_EXT) "$(APP_BUNDLE)/Contents/lib/lube/plugins/"
+	@for name in $(REQ_PLUGINS); do \
+		cp -f "plugins/$${name}$(PLUGIN_EXT)" "$(APP_BUNDLE)/Contents/lib/lube/plugins/"; \
+	done
 	cp -f resources/LubeCode.icns "$(APP_BUNDLE)/Contents/Resources/LubeCode.icns"
 	rsync -a --delete ui "$(APP_BUNDLE)/Contents/Resources/app/"
 	rsync -a --delete ext_host "$(APP_BUNDLE)/Contents/Resources/app/"
-	rsync -a --delete resources "$(APP_BUNDLE)/Contents/Resources/app/"
+	rsync -a --delete --exclude='*.icns' resources "$(APP_BUNDLE)/Contents/Resources/app/"
+	ln -sf ../../LubeCode.icns "$(APP_BUNDLE)/Contents/Resources/app/resources/LubeCode.icns"
 	@printf '%s\n' \
 		'#!/bin/sh' \
 		'set -e' \
@@ -102,8 +114,8 @@ ifeq ($(UNAME),Darwin)
 		'  <key>CFBundleIdentifier</key><string>dev.lube.code</string>' \
 		'  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key><string>0.1.0</string>' \
-		'  <key>CFBundleVersion</key><string>0.1.0</string>' \
+		'  <key>CFBundleShortVersionString</key><string>$(VERSION)</string>' \
+		'  <key>CFBundleVersion</key><string>$(VERSION)</string>' \
 		'  <key>LSMinimumSystemVersion</key><string>12.0</string>' \
 		'  <key>NSHighResolutionCapable</key><true/>' \
 		'  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>' \

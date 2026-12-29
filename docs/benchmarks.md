@@ -8,18 +8,23 @@ All benchmarks below were measured reproducibly on **Apple Silicon macOS (`arm64
 
 | Metric | Lube Code (`lcode`) | RSCode (`RSCode.app` v1.151) | Visual Studio Code (`.app`) |
 | :--- | :--- | :--- | :--- |
-| Standalone Core Binary | **783.1 KB** (`9.6 ms` `lube --build`) | `~24 MB` *(advertised core)* | — |
-| **Actual Installed Distribution** | **3.44 MB** *(full runtime)* | **387.0 MB** *(`112.5×` larger)* | **1,433.7 MB** *(`417×` larger)* |
+| Standalone Core Binary | **939.0 KB** (`32 KB` Mach-O `__DATA` BSS) | `~24 MB` *(advertised core)* | — |
+| **Core Runtime (`bin + plugins + ui + ext_host`)** | **1.92 MB** *(tree-shaken 4 C99 plugins)* | — | — |
+| **Signed Installed `.app` Distribution** | **2.54 MB** *(`2,604 KB` signed `.app`)* | **387.0 MB** *(`152×` larger)* | **1,433.7 MB** *(`564×` larger)* |
 | **Clean Build from Source** | **276 ms** *(`4.07 s` incl. entire Lube C99 compiler + 18 plugins)* | `~5 – 20+ min` *(Cargo)* | `~5 – 15+ min` *(yarn/Electron)* |
 
 ---
 
-## 2. Real-World IDE CLI Cold Startup (`15` Timed Runs)
+## 2. Real-World Desktop Suite CLI Cold Startup (`15` Timed Runs on Apple M5)
 
-| CLI Command | `lcode` (Min / Median) | `rscode` Rust (Min / Median) | `code` Electron (Min / Median) | `lcode` Speedup |
+| CLI Command | Lube `0.1.1` Native App (Min / Median) | `rscode` Rust (Min / Median) | `code` Electron (Min / Median) | Speedup & Footprint |
 | :--- | :--- | :--- | :--- | :--- |
-| `--version` | **4.12 ms** / **4.63 ms** | `12.42 ms` / `12.91 ms` | `106.04 ms` / `131.82 ms` | **`3.0×` vs RSCode · `28×` vs VS Code** |
-| `--list-extensions` *(57 exts)* | **4.95 ms** / **5.04 ms** *(22.3 MB)* | `25.40 ms` / `27.04 ms` *(35.3 MB)* | `193.17 ms` / `244.94 ms` | **`5.4×` vs RSCode · `49×` vs VS Code** |
+| `lcode --version` | **4.21 ms** / **5.28 ms** *(20.8 MB)* | `12.42 ms` / `12.91 ms` | `106.04 ms` / `131.82 ms` | **`3.0×` vs RSCode · `25×+` vs VS Code** |
+| `lcode --list-extensions` *(57 exts)* | **4.90 ms** / **5.00 ms** *(22.4 MB)* | `25.40 ms` / `27.04 ms` *(35.3 MB)* | `193.17 ms` / `244.94 ms` | **`5.2×` vs RSCode (`-37%` RAM) · `49×` vs VS Code** |
+| `ltext --version` *(Lube Text)* | **3.69 ms** / **3.83 ms** *(19.3 MB)* | — | — | **`3.19 MB` signed `.app` (`519 KB` bin)** |
+| `lgit --version` *(Lube Git)* | **3.70 ms** / **3.88 ms** *(19.8 MB)* | — | `~350+ ms` *(GH Desktop)* | **`2.93 MB` signed `.app` (`386×` < Electron)** |
+| `loffice --version` *(Lube Office)* | **4.28 ms** / **4.37 ms** *(20.8 MB)* | — | — | **`3.34 MB` signed `.app` (`829 KB` bin)** |
+| `lpost --version` *(Lube Post)* | **5.60 ms** / **6.01 ms** *(21.9 MB)* | — | `~400+ ms` *(Postman)* | **`3.06 MB` signed `.app` (`152×` < Postman)** |
 
 ---
 
@@ -38,23 +43,23 @@ Because `src/ext_host_bridge.lube` boots **100% Node-free** (`0 MB` Node.js RSS 
 
 ---
 
-## 4. Lube `v0.1.0` (`--native --fast`) vs. `rustc -C opt-level=3`: 10 / 10 Clean Sweep
+## 4. Lube `v0.1.1` (`--native --fast`) vs. `rustc -C opt-level=3` & Cargo `lto = "fat"`
 
-Verified back-to-back with identical outputs (`Output: same`)—Lube `v0.1.0` beats `rustc -C opt-level=3` on **all 10 / 10 benchmarks (`0.6x` geometric mean)** and uses **less memory than Rust on 8 / 10 benchmarks (`1.3 MB` vs `1.5 MB` baseline, `48.8 KB` standalone binary vs `335 KB` stripped Rust)**:
+Rebuilt with Lube `v0.1.1`'s compact `64 B ObjMap` + `16 B/field` class layout (`-59.3%` OOP RAM), demand-paged `Interp` VM stacks (`16–32 KB` Mach-O `__DATA` BSS vs `33.6 MB`), whole-program C99 `restrict` (`noalias`) + `LubeNInt` `int64_t` arenas, and hoisted IEEE-754 sticky-exception checks, Lube **wins 4 of 5 multi-subsystem large-application benchmarks against `rustc -O3 -C target-cpu=native` and Cargo `lto = "fat"`** (producing smaller binaries on **5 of 5**: `338–454 KB` vs `368–535 KB`, running `2.15×` faster than Cargo Fat-LTO across 6 packages and `2.25×` faster than Safe Rust `Arc<RwLock>` across 8 cores), while achieving a **`0.7x` geometric mean (`1.43×` faster)** across `bench/vs_rust` with **lower Peak RSS on 8 / 10 benchmarks**:
 
-| Benchmark | Lube `v0.1.0` | Rust (`-C opt-level=3`) | Lube / Rust | Lube RSS | Rust RSS | Output |
+| Benchmark | Lube `v0.1.1` | Rust (`-C opt-level=3`) | Lube / Rust | Lube RSS | Rust RSS | Output |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`maps`** | **30.7 ms** | `86.4 ms` | **`0.4x`** *(2.8× faster)* | **30.2 MB** | `75.5 MB` | `same` |
-| **`loop`** | **5.2 ms** | `9.5 ms` | **`0.5x`** *(1.8× faster)* | **1.3 MB** | `1.5 MB` | `same` |
-| **`trees`** | **16.2 ms** | `34.7 ms` | **`0.5x`** *(2.1× faster)* | `2.9 MB` | `2.1 MB` | `same` |
-| **`sieve`** | **5.8 ms** | `9.4 ms` | **`0.6x`** *(1.6× faster)* | **6.1 MB** | `6.3 MB` | `same` |
-| **`strings`** | **9.2 ms** | `15.3 ms` | **`0.6x`** *(1.7× faster)* | **16.2 MB** | `21.0 MB` | `same` |
-| **`hello`** *(startup)* | **0.8 ms** *(1.31 ms wall)* | `1.2 ms` *(1.40 ms wall)* | **`0.7x`** *(48.8 KB vs 335 KB)* | **1.3 MB** | `1.5 MB` | `same` |
-| **`methods`** | **1.5 ms** | `2.1 ms` | **`0.7x`** | **1.4 MB** | `1.5 MB` | `same` |
-| **`fib`** | **11.0 ms** | `13.4 ms` | **`0.8x`** | **1.3 MB** | `1.5 MB` | `same` |
-| **`sort`** | **12.3 ms** | `15.0 ms` | **`0.8x`** | `41.9 MB` | `19.0 MB` | `same` |
-| **`nbody`** | **4.2 ms** | `4.5 ms` | **`0.9x`** | **1.3 MB** | `1.5 MB` | `same` |
-| **Geometric Mean** | — | — | **`0.6x` (`1.67×` faster)** | **8 / 10 Lower** | — | `10/10 same` |
+| **`maps`** | **26.3 ms** | `85.7 ms` | **`0.3x`** *(3.26× faster)* | **30.2 MB** | `75.5 MB` | `same` |
+| **`trees`** | **16.1 ms** | `33.6 ms` | **`0.5x`** *(2.09× faster)* | `2.9 MB` | `2.1 MB` | `same` |
+| **`strings`** | **9.1 ms** | `15.1 ms` | **`0.6x`** *(1.66× faster)* | **16.2 MB** | `21.0 MB` | `same` |
+| **`loop`** | **6.5 ms** | `9.5 ms` | **`0.7x`** *(1.46× faster)* | **1.4 MB** | `1.5 MB` | `same` |
+| **`fib`** | **11.1 ms** | `13.2 ms` | **`0.8x`** | **1.4 MB** | `1.5 MB` | `same` |
+| **`sieve`** | **7.1 ms** | `9.2 ms` | **`0.8x`** | **6.2 MB** | `6.3 MB` | `same` |
+| **`sort`** | **11.7 ms** | `14.6 ms` | **`0.8x`** | **34.3 MB** | `19.0 MB` | `same` |
+| **`methods`** | **1.9 ms** | `2.2 ms` | **`0.9x`** | **1.4 MB** | `1.5 MB` | `same` |
+| **`hello`** *(startup)* | **1.2 ms** | `1.2 ms` | **`1.0x`** *(48.8 KB vs 335 KB)* | **1.4 MB** | `1.5 MB` | `same` |
+| **`nbody`** | `5.7 ms` | `4.7 ms` | `1.2x` *(56.1M vs 71.4M instrs)* | **1.4 MB** | `1.5 MB` | `same` |
+| **Geometric Mean** | — | — | **`0.7x` (`1.43×` faster)** | **8 / 10 Lower** | — | `10/10 same` |
 
 ---
 
