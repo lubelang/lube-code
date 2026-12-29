@@ -8,15 +8,22 @@ APP_BUNDLE := /Applications/Lube Code.app
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 UNAME := $(shell uname -s 2>/dev/null)
+ARCH  := $(shell uname -m 2>/dev/null)
+EXE   :=
 ifeq ($(UNAME),Darwin)
   CFLAGS       += -fblocks
   PLUGIN_EXT   := .dylib
   PLUGIN_FLAGS := -dynamiclib -Wl,-undefined,dynamic_lookup
   OS_LIBS      := -framework AppKit -framework WebKit -framework Foundation
+else ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME)))
+  EXE          := .exe
+  PLUGIN_EXT   := .dll
+  PLUGIN_FLAGS := -shared -static-libgcc
+  OS_LIBS      :=
 else
   PLUGIN_EXT   := .so
   PLUGIN_FLAGS := -shared -fPIC
-  OS_LIBS      := -lutil -lpthread
+  OS_LIBS      := -lutil -lpthread -lm
 endif
 
 .PHONY: all plugin sync-plugins build app install uninstall hot clean
@@ -37,7 +44,8 @@ plugins/lcode_os$(PLUGIN_EXT): src/c/lcode_os.c | plugins
 	$(CC) $(CFLAGS) $(PLUGIN_FLAGS) -I$(LUBE_DIR)/src -o $@ $< $(OS_LIBS)
 
 build: plugin sync-plugins
-	LUBE_PLUGINS="$(CURDIR)/plugins:$(LUBE_DIR)/plugins" LUBE_SRC="$(LUBE_DIR)/src" $(LUBE) --build --small src/main.lube -o lcode
+	LUBE_PLUGINS="plugins" LUBE_SRC="$(LUBE_DIR)/src" $(LUBE) --build --small src/main.lube -o lcode$(EXE)
+	chmod +x lcode$(EXE)
 
 app: build
 ifeq ($(UNAME),Darwin)

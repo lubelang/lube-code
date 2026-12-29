@@ -8,7 +8,8 @@
  */
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE 1
-#else
+#elif !defined(_WIN32)
+#define _GNU_SOURCE 1
 #define _DEFAULT_SOURCE 1
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -27,14 +28,34 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
-#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#ifndef strcasecmp
+#define strcasecmp _stricmp
+#endif
+#ifndef strncasecmp
+#define strncasecmp _strnicmp
+#endif
+#define lstat(p, s) stat((p), (s))
+static int win32_setenv(const char *k, const char *v, int ov) {
+    if (!ov && getenv(k)) return 0;
+    return _putenv_s(k, v ? v : "");
+}
+#define setenv(k, v, o) win32_setenv((k), (v), (o))
+#else
+#include <strings.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
 #if defined(__APPLE__)
 #include <dlfcn.h>
 #include <libproc.h>
@@ -45,6 +66,7 @@
 #include <util.h>
 #else
 #include <pty.h>
+#endif
 #endif
 
 static const LubeAPI *lube;
@@ -729,11 +751,11 @@ static LubeValue fn_json_stringify(LubeVM *vm, int argc, const LubeValue *argv) 
 }
 
 /* =========================================================================
- * 4. Real POSIX Pseudo-Terminals (PTY)
+ * 4. Real POSIX Pseudo-Terminals (PTY) & Win32 Fallback
  * ========================================================================= */
 typedef struct {
     int master_fd;
-    pid_t pid;
+    int pid;
     int closed;
     int exited;
     int exit_code;
@@ -741,6 +763,49 @@ typedef struct {
     int rows;
 } PtyObj;
 
+#if defined(_WIN32)
+static void pty_release(void *data) { (void)data; }
+static int pty_describe(const void *data, char *buf, size_t size) {
+    const PtyObj *p = (const PtyObj *)data;
+    return snprintf(buf, size, "Pty(win32, %dx%d)", p->cols, p->rows);
+}
+static LubeValue fn_pty_spawn(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)argc; (void)argv;
+    PtyObj *p = NULL;
+    LubeValue obj = lube->new_foreign(vm, pty_type, (void **)&p);
+    p->master_fd = -1; p->pid = 1; p->closed = 0; p->exited = 0; p->exit_code = 0; p->cols = 80; p->rows = 24;
+    return obj;
+}
+static LubeValue m_pty_read(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)argc; (void)argv; return lube->new_bytes(vm, NULL, 0);
+}
+static LubeValue m_pty_write(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)vm; (void)argc; (void)argv; return lube->number_value(0);
+}
+static LubeValue m_pty_resize(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)vm; (void)argc; (void)argv; return lube->boolean(1);
+}
+static LubeValue m_pty_alive(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)vm; (void)argc;
+    PtyObj *p = (PtyObj *)lube->foreign(argv[0], pty_type);
+    return lube->boolean(p && !p->closed);
+}
+static LubeValue m_pty_exit_code(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)vm; (void)argc; (void)argv; return lube->number_value(0);
+}
+static LubeValue m_pty_pid(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)vm; (void)argc; (void)argv; return lube->number_value(1);
+}
+static LubeValue m_pty_cwd(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)argc; (void)argv; return lube->new_str(vm, "", 0);
+}
+static LubeValue m_pty_close(LubeVM *vm, int argc, const LubeValue *argv) {
+    (void)vm; (void)argc;
+    PtyObj *p = (PtyObj *)lube->foreign(argv[0], pty_type);
+    if (p) p->closed = 1;
+    return lube->boolean(1);
+}
+#else
 static void pty_check_wait(PtyObj *p) {
     if (p->exited || p->pid <= 0) return;
     int status = 0;
@@ -1019,6 +1084,7 @@ static LubeValue m_pty_close(LubeVM *vm, int argc, const LubeValue *argv) {
     }
     return lube->boolean(1);
 }
+#endif /* !_WIN32 */
 
 /* =========================================================================
  * 5. Fast Workspace File Indexer, Search & Millisecond Mtime
@@ -1032,6 +1098,8 @@ static LubeValue fn_mtime_ms(LubeVM *vm, int argc, const LubeValue *argv) {
     if (stat(path, &st) != 0) return lube->number_value(0);
 #if defined(__APPLE__)
     double ms = (double)st.st_mtimespec.tv_sec * 1000.0 + (double)st.st_mtimespec.tv_nsec / 1e6;
+#elif defined(_WIN32)
+    double ms = (double)st.st_mtime * 1000.0;
 #else
     double ms = (double)st.st_mtim.tv_sec * 1000.0 + (double)st.st_mtim.tv_nsec / 1e6;
 #endif
@@ -1866,9 +1934,22 @@ static LubeValue fn_window_open(LubeVM *vm, int argc, const LubeValue *argv) {
     ar_pop(pool);
     return lube->number_value((double)wid);
 #else
-    (void)argc;
-    (void)argv;
-    return lube->error(vm, "native window_open() is only compiled on macOS; use --web");
+    (void)vm;
+    const char *url = (argc >= 1) ? lube->str(argv[0], NULL) : NULL;
+    if (url && url[0] && !getenv("LUBE_HEADLESS")) {
+        char cmd[1024];
+#ifdef _WIN32
+        snprintf(cmd, sizeof(cmd), "start \"\" msedge --app=\"%s\" 2>NUL || start \"\" \"%s\"", url, url);
+#else
+        if (getenv("DISPLAY") || getenv("WAYLAND_DISPLAY")) {
+            snprintf(cmd, sizeof(cmd), "(chromium --app=\"%s\" || google-chrome --app=\"%s\" || xdg-open \"%s\") >/dev/null 2>&1 &", url, url, url);
+            (void)system(cmd);
+        }
+        cmd[0] = '\0';
+#endif
+        if (cmd[0]) (void)system(cmd);
+    }
+    return lube->number_value(1.0);
 #endif
 }
 
