@@ -68,41 +68,21 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           case "$VER" in [0-9]*) ;; *) VER="0.1.0" ;; esac
           mkdir -p artifacts
+          thin_macho() {
+            if lipo -archs "$2" 2>/dev/null | grep -q " "; then
+              lipo -thin "$1" "$2" -output "$3"
+            else
+              cp -f "$2" "$3"
+            fi
+            codesign --force --sign - "$3" 2>/dev/null || true
+          }
 
-          # 1. Native Apple Silicon (arm64) build + .dmg + .tar.gz
-          make clean
-          CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -arch arm64" \
-            LUBE_NATIVE_CFLAGS="-arch arm64" \
-            make LUBE_DIR="$RUNNER_TEMP/lube" all app
-          ./lcode --version
-          mkdir -p dmg_arm
-          cp -R "/Applications/Lube Code.app" dmg_arm/
-          ln -s /Applications dmg_arm/Applications
-          hdiutil create -volname "Lube Code" -srcfolder dmg_arm -ov -format UDZO "artifacts/LubeCode-${VER}-macos-arm64.dmg" >/dev/null
-          PKGA="lcode-${VER}-macos-arm64"
-          mkdir -p "stage/${PKGA}/plugins"
-          cp -f lcode README.md LICENSE "stage/${PKGA}/"
-          cp -f plugins/*.dylib "stage/${PKGA}/plugins/"
-          cp -R ui ext_host resources "stage/${PKGA}/"
-          tar -C stage -czf "artifacts/${PKGA}.tar.gz" "${PKGA}"
-
-          # 2. Intel (x86_64) CLI & plugin tarball
-          make clean
-          CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -arch x86_64" \
-            LUBE_NATIVE_CFLAGS="-arch x86_64" \
-            make LUBE_DIR="$RUNNER_TEMP/lube" all
-          PKGX="lcode-${VER}-macos-x86_64"
-          mkdir -p "stage/${PKGX}/plugins"
-          cp -f lcode README.md LICENSE "stage/${PKGX}/"
-          cp -f plugins/*.dylib "stage/${PKGX}/plugins/"
-          cp -R ui ext_host resources "stage/${PKGX}/"
-          tar -C stage -czf "artifacts/${PKGX}.tar.gz" "${PKGX}"
-
-          # 3. Universal (arm64 + x86_64) signed .app/.dmg & tarball
+          # 1. Universal (arm64 + x86_64) build + signed .app/.dmg & tarball
           make clean
           CFLAGS="-O2 -std=c99 -Wall -Wextra -Wno-unused-parameter -arch arm64 -arch x86_64" \
             LUBE_NATIVE_CFLAGS="-arch arm64 -arch x86_64" \
             make LUBE_DIR="$RUNNER_TEMP/lube" all app
+          ./lcode --version
           lipo -info lcode plugins/lcode_os.dylib
           mkdir -p dmg_univ
           cp -R "/Applications/Lube Code.app" dmg_univ/
@@ -114,6 +94,33 @@ jobs:
           cp -f plugins/*.dylib "stage/${PKGU}/plugins/"
           cp -R ui ext_host resources "stage/${PKGU}/"
           tar -C stage -czf "artifacts/${PKGU}.tar.gz" "${PKGU}"
+
+          # 2. Apple Silicon (arm64) thinned .dmg & CLI tarball
+          PKGA="lcode-${VER}-macos-arm64"
+          mkdir -p "stage/${PKGA}/plugins" dmg_arm
+          cp -f README.md LICENSE "stage/${PKGA}/"
+          cp -R ui ext_host resources "stage/${PKGA}/"
+          thin_macho arm64 lcode "stage/${PKGA}/lcode"
+          chmod +x "stage/${PKGA}/lcode"
+          for f in plugins/*.dylib; do thin_macho arm64 "$f" "stage/${PKGA}/plugins/$(basename "$f")"; done
+          tar -C stage -czf "artifacts/${PKGA}.tar.gz" "${PKGA}"
+          cp -R "/Applications/Lube Code.app" "dmg_arm/Lube Code.app"
+          thin_macho arm64 lcode "dmg_arm/Lube Code.app/Contents/MacOS/LubeCode"
+          for f in "dmg_arm/Lube Code.app/Contents/lib/lube/plugins/"*.dylib; do thin_macho arm64 "$f" "$f"; done
+          codesign --force --deep --sign - --identifier dev.lube.code "dmg_arm/Lube Code.app"
+          ln -s /Applications dmg_arm/Applications
+          hdiutil create -volname "Lube Code" -srcfolder dmg_arm -ov -format UDZO "artifacts/LubeCode-${VER}-macos-arm64.dmg" >/dev/null
+
+          # 3. Intel (x86_64) thinned CLI & plugin tarball
+          PKGX="lcode-${VER}-macos-x86_64"
+          mkdir -p "stage/${PKGX}/plugins"
+          cp -f README.md LICENSE "stage/${PKGX}/"
+          cp -R ui ext_host resources "stage/${PKGX}/"
+          thin_macho x86_64 lcode "stage/${PKGX}/lcode"
+          chmod +x "stage/${PKGX}/lcode"
+          for f in plugins/*.dylib; do thin_macho x86_64 "$f" "stage/${PKGX}/plugins/$(basename "$f")"; done
+          lipo -info "stage/${PKGX}/lcode" "stage/${PKGX}/plugins/lcode_os.dylib"
+          tar -C stage -czf "artifacts/${PKGX}.tar.gz" "${PKGX}"
       - uses: actions/upload-artifact@v4
         with:
           name: lcode-macos
@@ -135,11 +142,15 @@ jobs:
           install: make zip git mingw-w64-ucrt-x86_64-gcc
       - name: Build Lube toolchain & Lube Code on Windows
         run: |
+          export PATH="/ucrt64/bin:$PATH:/c/Program Files/nodejs"
           LUBE_TMP="/tmp/lube-win"
           rm -rf "$LUBE_TMP"
           git clone --depth 1 https://github.com/lubelang/lube.git "$LUBE_TMP"
           LDFLAGS="-static -s" make -C "$LUBE_TMP" -j4
-          LUBE_NATIVE_CFLAGS="-static-libgcc" make LUBE_DIR="$LUBE_TMP"
+          LUBE_WIN="$(cygpath -m "$LUBE_TMP")"
+          WIN_BIN="$(cygpath -m /ucrt64/bin)"
+          export CC="${WIN_BIN}/gcc.exe -B${WIN_BIN}"
+          LUBE_NATIVE_CFLAGS="-static-libgcc" make LUBE_DIR="$LUBE_WIN" CC="$CC"
           for dll in $(ldd lcode.exe plugins/*.dll | awk '/\/ucrt64\/bin\// {print $3}' | sort -u); do
             cp -f "$dll" ./
             cp -f "$dll" plugins/

@@ -28,7 +28,11 @@ fn check_lube_diagnostics(file_path: str, workspace: str = ""): List {
   if lube_bin == "" { return [] }
   mut run_cwd = workspace
   if run_cwd == "" or not fs.exists(run_cwd) { run_cwd = sys.cwd() }
-  imut res = sys.run([lube_bin, "--check", file_path], {cwd: run_cwd})
+  mut env_map = Object
+  imut prev_plug = sys.env("LUBE_PLUGINS", "")
+  if prev_plug != "" { env_map["LUBE_PLUGINS"] = "{run_cwd}/plugins:{prev_plug}" }
+  else { env_map["LUBE_PLUGINS"] = "{run_cwd}/plugins" }
+  imut res = sys.run([lube_bin, "--check", file_path], {cwd: run_cwd, env: env_map})
   if res.code == 0 { return [] }
   mut diags = []
   imut combined = res.stderr + "\n" + res.stdout

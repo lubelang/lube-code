@@ -1,10 +1,10 @@
 # Lube Code (lcode) - 100% VS Code clone written from scratch in Lube + pure C99 plugin
 LUBE_DIR ?= /Volumes/1tb_External/dev/lube
-LUBE     := $(LUBE_DIR)/lube
+LUBE      = $(LUBE_DIR)/lube$(EXE)
 CC       ?= cc
 CFLAGS   ?= -O2 -std=c99 -Wall -Wextra -Wno-unused-parameter
 
-APP_BUNDLE := /Applications/Lube Code.app
+APP_BUNDLE ?= /Applications/Lube Code.app
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 UNAME := $(shell uname -s 2>/dev/null)

@@ -18,10 +18,16 @@ mkdir -p "$PREFIX/bin"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
-# Fast path: prebuilt macOS Apple Silicon binary release tarball
-if [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
-  TARBALL_URL="$REPO/releases/download/$VERSION/lpost-$VER_NUM-macos-arm64.tar.gz"
-  printf "  -> Downloading prebuilt macOS arm64 release (%s) ...\n" "$TARBALL_URL"
+# Fast path: prebuilt macOS (arm64 / x86_64) & Linux (x86_64 / arm64) release tarball
+PLAT=""
+if [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then PLAT="macos-arm64"; fi
+if [ "$OS" = "Darwin" ] && [ "$ARCH" = "x86_64" ]; then PLAT="macos-x86_64"; fi
+if [ "$OS" = "Linux" ] && { [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "amd64" ]; }; then PLAT="linux-x86_64"; fi
+if [ "$OS" = "Linux" ] && { [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; }; then PLAT="linux-arm64"; fi
+
+if [ -n "$PLAT" ]; then
+  TARBALL_URL="$REPO/releases/download/$VERSION/lpost-$VER_NUM-$PLAT.tar.gz"
+  printf "  -> Downloading prebuilt %s release (%s) ...\n" "$PLAT" "$TARBALL_URL"
   if curl -fsSL "$TARBALL_URL" -o "$TMP/lpost.tar.gz" 2>/dev/null; then
     rm -rf "$PREFIX/app"
     mkdir -p "$PREFIX/app"
