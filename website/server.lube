@@ -235,6 +235,37 @@ imut LOFFICE_SHOTS = [
   }
 ]
 
+imut LCONTAINER_SHOTS = [
+  {
+    title: "Lube Container (lcontainer) — Live Windows VMs, APFS CoW Snapshots & Port Forwarding",
+    tag: "2.9 MB .app · 568 KB Binary · Apple Virtualization.framework · 0.07 ms CoW",
+    img: "/assets/shots/lube-container-hero.png",
+    cmd: "lcontainer run --name win11-dev --iso ~/Downloads/Win11_Arm64.iso -p 3389:3389",
+    desc: "Run real Windows 11 ARM64 (with x64/x86 Prism emulation), LTSC, Tiny11, and Windows Server 2025 containers natively via Apple Silicon Virtualization.framework, NVMe storage, VirtioGPU 3D display, VirtioFS Z:\\ host mounts, VMnet DHCP lookup, and multithreaded TCP port forwarding."
+  },
+  {
+    title: "Create Windows Container Wizard — Presets, Sparse Disks, VHDX 1.0 & Nested Virt",
+    tag: "5 Windows Presets · RAW Sparse · VHDX 1.0 · VHD · GPT+FAT32 ESP",
+    img: "/assets/shots/lube-container-wizard.png",
+    cmd: "lcontainer create --preset win11-arm64-pro --cpus 4 --mem 4096 --disk 64",
+    desc: "Zero-dependency C99 disk & ISO engine compiles autounattend.xml (LabConfig TPM/RAM/SecureBoot bypass + BypassNRO), lube-setup.cmd, and an authenticated PowerShell HTTP Guest Agent (:4779) straight into an ECMA-119 ISO-9660 + Joliet provision.iso."
+  },
+  {
+    title: "Images, ISOs & Official Windows ARM64 UUP + VirtIO Driver Manager",
+    tag: "ISO-9660 + Joliet Inspector · UUP Dump Catalog · Fedora VirtIO",
+    img: "/assets/shots/lube-container-images.png",
+    cmd: "lcontainer fetch-virtio && lcontainer fetch-uup",
+    desc: "Import existing Windows ISOs or VHDX/VHD images via instant zero-copy APFS clonefile(), inspect MBR/GPT/ISO-9660+Joliet/VHDX layouts in pure C99, pull remote ISOs, fetch Fedora virtio-win drivers, and query UUP ARM64 catalogs."
+  },
+  {
+    title: "Declarative Windows Containerfile Studio & PowerShell Guest RPC",
+    tag: "Containerfile Compiler · lcontainer build · Guest Agent :4779",
+    img: "/assets/shots/lube-container-builder.png",
+    cmd: "lcontainer build -t my-win-ci examples/Containerfile",
+    desc: "Compile FROM, USER, WORKDIR, ENV, EXPOSE, VOLUME, RUN, and CMD directives directly into unattended Windows provisioning media, then run live PowerShell commands (`lcontainer exec`) and copy files (`lcontainer cp`) over VMnet."
+  }
+]
+
 // ============================================================================
 // 3. Unified Layout Chrome: Navigation, Page Header, Code Card & Footer
 // ============================================================================
@@ -268,6 +299,7 @@ fn site_nav(active_section) {
         a({class: active_cls(active_section == "showcase", "nav-link"),    href: "/showcase"},             "Showcase"),
         a({class: active_cls(active_section == "lube-office", "nav-link"), href: "/lube-office"},          "Lube Office"),
         a({class: active_cls(active_section == "lube-post", "nav-link"),   href: "/lube-post"},            "Lube Post"),
+        a({class: active_cls(active_section == "lube-container", "nav-link"), href: "/lube-container"},    "Lube Container"),
         a({class: "nav-link", href: "https://github.com/lubelang/lube-git"}, "Lube Git"),
         a({class: "nav-link", href: "https://lubelang.org"}, "Lube"),
         a({class: "nav-cta",  href: "/docs/getting-started"}, "Get lcode"),
@@ -308,6 +340,8 @@ fn site_footer() {
         a({href: "/install-loffice.sh"}, "install-loffice.sh"),
         a({href: "/lube-post"}, "Lube Post"),
         a({href: "/install-lpost.sh"}, "install-lpost.sh"),
+        a({href: "/lube-container"}, "Lube Container"),
+        a({href: "/install-lcontainer.sh"}, "install-lcontainer.sh"),
         a({href: "https://github.com/lubelang/lube-git"}, "Lube Git"),
         a({href: "https://lubelang.org"}, "lubelang.org"),
         a({href: "https://github.com/lubelang/lube-code"}, "GitHub")
@@ -1075,6 +1109,37 @@ fn HomePage() {
                 img({class: "ide-hero-shot", src: "/assets/shots/lube-office-hero.png", alt: "Lube Office Suite (loffice) native Microsoft 365 OOXML compatible suite built in Lube and pure C99"})
               )
             )
+          ),
+
+          div({id: "lube-container", class: "sub-block"},
+            div({class: "hero-grid"},
+              div({class: "hero-copy"},
+                div({class: "eyebrow"}, "Companion Windows VM & Container Host · 2.9 MB .app · Virtualization.framework"),
+                h2({class: "page-title"}, "Lube Container (lcontainer) — Real Windows 11 VMs & Containers in Lube + pure C99."),
+                p({class: "hero-lead"},
+                  "Run real Windows 11 ARM64 (with x64/x86 Prism emulation), LTSC, Tiny11, and Windows Server 2025 containers in a 568 KB native binary and 2.9 MB signed macOS app using Apple Silicon Virtualization.framework. Features a pure C99 VHDX 1.0 / ISO-9660+Joliet / GPT+FAT32 ESP engine, 0.07 ms APFS clonefile() CoW snapshots, automated autounattend.xml + Containerfile compiler, VirtioFS Z:\\ shares, TCP port forwarding, and authenticated PowerShell Guest Agent (:4779)."
+                ),
+                div({class: "install-box"},
+                  div({class: "install-cmd"},
+                    span({class: "install-prompt"}, "$"),
+                    span("curl -fsSL https://lubecode.org/install-lcontainer.sh | sh")
+                  ),
+                  button({type: "button", class: "copy-btn", "data-copy": "curl -fsSL https://lubecode.org/install-lcontainer.sh | sh"}, "Copy")
+                ),
+                div({class: "hero-actions"},
+                  a({class: "btn btn-primary",   href: "https://github.com/lubelang/lube-container/releases/tag/v0.1.0"}, "Download Lube Container v0.1.0 (.dmg, 2.7 MB)"),
+                  a({class: "btn btn-secondary", href: "/lube-container"},                                                "Explore Lube Container"),
+                  a({class: "btn btn-secondary", href: "https://github.com/lubelang/lube-container"},                     "GitHub (lubelang/lube-container)")
+                )
+              ),
+              div({class: "ide-frame"},
+                div({class: "code-card-head"},
+                  span({class: "code-title"}, "lcontainer — Apple Virtualization · APFS CoW Snapshots · Containerfile Studio"),
+                  span({class: "code-lang"}, "2.9 MB .app")
+                ),
+                img({class: "ide-hero-shot", src: "/assets/shots/lube-container-hero.png", alt: "Lube Container (lcontainer) native Windows 11 VM & container host built in Lube and pure C99"})
+              )
+            )
           )
         )
       )
@@ -1188,6 +1253,28 @@ fn ShowcasePage() {
             div({class: "sub-block"},
               div({class: "showcase-grid"},
                 LOFFICE_SHOTS.map(fn(it) => article({class: "shot-card"},
+                  div({class: "shot-img-wrap"},
+                    img({src: it.img, alt: it.title})
+                  ),
+                  div({class: "shot-body"},
+                    span({class: "tag"}, it.tag),
+                    h3(it.title),
+                    p(it.desc),
+                    div({class: "shot-cmd"}, "$ " + it.cmd)
+                  )
+                ))
+              )
+            )
+          ),
+          div({id: "lube-container", class: "sub-block"},
+            div({class: "sub-block-head"},
+              div({class: "eyebrow"}, "Companion Windows VM & Container Host · lubelang/lube-container"),
+              h2("Lube Container (lcontainer) — Native Windows 11 on Apple Virtualization.framework"),
+              p("Hosting real Windows 11 ARM64 VMs, declarative Containerfile builds, instant APFS CoW snapshots, and pure C99 GPT/FAT32/VHDX/ISO-9660 provisioning in a 2.9 MB macOS .app.")
+            ),
+            div({class: "sub-block"},
+              div({class: "showcase-grid"},
+                LCONTAINER_SHOTS.map(fn(it) => article({class: "shot-card"},
                   div({class: "shot-img-wrap"},
                     img({src: it.img, alt: it.title})
                   ),
@@ -1473,6 +1560,91 @@ fn LubeOfficePage() {
   )
 }
 
+fn LubeContainerPage() {
+  return div({class: "site-shell"},
+    site_nav("lube-container"),
+    main({class: "site-main"},
+      section({class: "hero"},
+        div({class: "container hero-grid"},
+          div({class: "hero-copy"},
+            div({class: "eyebrow"}, "Pure C99 + Objective-C · Apple Virtualization.framework · 2.9 MB .app"),
+            h1({class: "hero-title"}, "Windows 11 containers. Zero Electron tax."),
+            p({class: "hero-lead"},
+              "Lube Container (lcontainer) hosts real Windows 11 ARM64 (with x64/x86 Prism emulation), LTSC, Tiny11, and Windows Server 2025 containers natively via Apple Silicon Virtualization.framework in a 568 KB compiled binary and 2.9 MB signed macOS .app. Includes a pure C99 VHDX 1.0 / ISO-9660+Joliet / GPT+FAT32 ESP engine, 0.07 ms APFS clonefile() CoW snapshots, automated autounattend.xml + Containerfile builds, VirtioFS Z:\\ shares, and authenticated PowerShell Guest Agent RPC (:4779)."
+            ),
+            div({class: "install-box"},
+              div({class: "install-cmd"},
+                span({class: "install-prompt"}, "$"),
+                span("curl -fsSL https://lubecode.org/install-lcontainer.sh | sh")
+              ),
+              button({type: "button", class: "copy-btn", "data-copy": "curl -fsSL https://lubecode.org/install-lcontainer.sh | sh"}, "Copy")
+            ),
+            div({class: "hero-actions"},
+              a({class: "btn btn-primary",   href: "https://github.com/lubelang/lube-container/releases/tag/v0.1.0"}, "Download Universal .dmg (2.7 MB)"),
+              a({class: "btn btn-secondary", href: "https://github.com/lubelang/lube-container"},                     "GitHub (lubelang/lube-container)"),
+              a({class: "text-link",         href: "#screens"},                                                       "View Screens & Architecture ->")
+            )
+          ),
+          div({class: "ide-frame"},
+            div({class: "code-card-head"},
+              span({class: "code-title"}, "lcontainer — Apple Virtualization · APFS CoW · GPT/FAT32/VHDX Engine"),
+              span({class: "code-lang"}, "568 KB Binary · 2.9 MB .app")
+            ),
+            img({class: "ide-hero-shot", src: "/assets/shots/lube-container-hero.png", alt: "Lube Container native Windows 11 VM and container dashboard"})
+          )
+        )
+      ),
+      section({class: "metrics-section"},
+        div({class: "container"},
+          div({class: "stat-strip"},
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "2.9 MB"),
+              div({class: "stat-label"}, "Signed Universal macOS .app with Virtualization entitlements (zero Electron)")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "568 KB"),
+              div({class: "stat-label"}, "Standalone lcontainer CLI & GUI binary + C99 GPT/VHDX/ISO-9660+Joliet engine")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "0.07 ms"),
+              div({class: "stat-label"}, "Zero-copy APFS clonefile() instant Windows disk & NVRAM snapshots")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "40 / 40"),
+              div({class: "stat-label"}, "Verified E2E checks including live ARM64 PE32+ UEFI VZVirtualMachine boot")
+            )
+          )
+        )
+      ),
+      section({id: "screens", class: "page-body"},
+        div({class: "container"},
+          div({class: "sub-block-head"},
+            div({class: "eyebrow"}, "Native Metal GPU Display · Zero-Copy Storage · Containerfile Studio"),
+            h2("Full Windows container stack in pure C99, Objective-C, and Lube"),
+            p("Runs headless or opens native Cocoa VZVirtualMachineView windows alongside unattended ISO generation, TCP port forwarding, UUP build catalog discovery, and PowerShell automation.")
+          ),
+          div({class: "sub-block"},
+            div({class: "showcase-grid"},
+              LCONTAINER_SHOTS.map(fn(it) => article({class: "shot-card"},
+                div({class: "shot-img-wrap"},
+                  img({src: it.img, alt: it.title})
+                ),
+                div({class: "shot-body"},
+                  span({class: "tag"}, it.tag),
+                  h3(it.title),
+                  p(it.desc),
+                  div({class: "shot-cmd"}, "$ " + it.cmd)
+                )
+              ))
+            )
+          )
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
 // ============================================================================
 // 7. Smoke Test Mode (`--smoke-test`) & Production Lube Web Server
 // ============================================================================
@@ -1482,16 +1654,20 @@ if smoke_test {
   imut bench_html = html(BenchmarksPage())
   imut lpost_html   = html(LubePostPage())
   imut loffice_html = html(LubeOfficePage())
+  imut lct_html     = html(LubeContainerPage())
   assert(contains(home_html, "VS Code workflows. Zero Electron tax."), "home hero missing")
   assert(contains(home_html, "Lube Git (lgit)"), "lube-git missing on home")
   assert(contains(home_html, "Lube Post (lpost)"), "lube-post missing on home")
   assert(contains(home_html, "Lube Office Suite (loffice)"), "lube-office missing on home")
+  assert(contains(home_html, "Lube Container (lcontainer)"), "lube-container missing on home")
   assert(contains(show_html, "lcode_timelapse.mp4"), "timelapse missing")
   assert(contains(show_html, "lgit_timelapse.mp4"), "lgit timelapse missing")
   assert(contains(show_html, "lpost_timelapse.mp4"), "lpost timelapse missing")
   assert(contains(show_html, "loffice_timelapse.mp4"), "loffice timelapse missing")
+  assert(contains(show_html, "Lube Container (lcontainer)"), "lube-container missing on showcase")
   assert(contains(lpost_html, "Postman workflows. Zero Electron tax."), "lpost page hero missing")
   assert(contains(loffice_html, "Microsoft Office workflows. Zero Electron tax."), "loffice page hero missing")
+  assert(contains(lct_html, "Windows 11 containers. Zero Electron tax."), "lcontainer page hero missing")
   assert(contains(bench_html, "564x") or contains(bench_html, "2.54 MB"), "benchmarks missing")
   assert(contains(LLMS_TXT, "# Lube Code"), "llms.txt header missing")
   assert(len(LLMS_FULL_TXT) > 15000, "llms-full.txt bundle incomplete")
@@ -1562,6 +1738,12 @@ app.get("/install-loffice.sh", fn(req) => {
   body: read_file(PUBLIC_DIR + "/install-loffice.sh")
 })
 
+app.get("/install-lcontainer.sh", fn(req) => {
+  type: "text/x-shellscript; charset=utf-8",
+  headers: LLM_DOC_HEADERS,
+  body: read_file(PUBLIC_DIR + "/install-lcontainer.sh")
+})
+
 app.get("/llms.txt", fn(req) => {
   type: "text/plain; charset=utf-8",
   headers: LLM_DOC_HEADERS,
@@ -1615,7 +1797,7 @@ app.get("/robots.txt", fn(req) => {
 })
 
 app.get("/sitemap.xml", fn(req) {
-  mut urls = ["/", "/lube-office", "/lube-post", "/explorer", "/showcase", "/benchmarks", "/llms.txt", "/llms-full.txt",
+  mut urls = ["/", "/lube-office", "/lube-post", "/lube-container", "/explorer", "/showcase", "/benchmarks", "/llms.txt", "/llms-full.txt",
               "/docs/getting-started", "/docs/architecture",
               "/docs/extensions-and-ai", "/docs/benchmarks",
               "/docs/getting-started.md", "/docs/architecture.md",
@@ -1673,6 +1855,18 @@ app.page("/lube-post", fn(req) => LubePostPage(), {
 
 app.page("/post", fn(req) => LubePostPage(), {
   title: "Lube Post (lpost) — 3.06 MB Native Postman API Client & CLI Built in Lube & Pure C99",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/lube-container", fn(req) => LubeContainerPage(), {
+  title: "Lube Container (lcontainer) — 2.9 MB Native Windows 11 VM & Container Host Built in Lube & Pure C99",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/container", fn(req) => LubeContainerPage(), {
+  title: "Lube Container (lcontainer) — 2.9 MB Native Windows 11 VM & Container Host Built in Lube & Pure C99",
   styles: PAGE_ASSETS.styles,
   scripts: PAGE_ASSETS.scripts
 })
