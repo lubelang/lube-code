@@ -3,7 +3,7 @@
 # Usage: curl -fsSL https://lubecode.org/install-lcontainer.sh | sh
 set -eu
 
-VERSION="${LCONTAINER_VERSION:-v0.1.0}"
+VERSION="${LCONTAINER_VERSION:-v0.1.1}"
 VER_NUM="${VERSION#v}"
 LUBE_INSTALLER="https://lubelang.org/install.sh"
 REPO="${LCONTAINER_REPO:-https://github.com/lubelang/lube-container}"

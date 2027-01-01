@@ -3,7 +3,7 @@
 # Usage: curl -fsSL https://lubecode.org/install-lpost.sh | sh
 set -eu
 
-VERSION="${LPOST_VERSION:-v0.1.0}"
+VERSION="${LPOST_VERSION:-v0.1.2}"
 VER_NUM="${VERSION#v}"
 LUBE_INSTALLER="https://lubelang.org/install.sh"
 REPO="${LPOST_REPO:-https://github.com/lubelang/lube-post}"

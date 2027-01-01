@@ -3,7 +3,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/lubelang/lube-code/main/website/public/install.sh | sh
 set -eu
 
-VERSION="${LCODE_VERSION:-v0.1.0}"
+VERSION="${LCODE_VERSION:-v0.1.2}"
 VER_NUM="${VERSION#v}"
 LUBE_INSTALLER="https://lubelang.org/install.sh"
 REPO="${LCODE_REPO:-https://github.com/lubelang/lube-code}"

@@ -3,7 +3,7 @@
 # Usage: curl -fsSL https://lubecode.org/install-loffice.sh | sh
 set -eu
 
-VERSION="${LOFFICE_VERSION:-v0.1.0}"
+VERSION="${LOFFICE_VERSION:-v0.1.2}"
 VER_NUM="${VERSION#v}"
 LUBE_INSTALLER="https://lubelang.org/install.sh"
 REPO="${LOFFICE_REPO:-https://github.com/lubelang/lube-office-suite}"

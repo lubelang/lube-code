@@ -4,7 +4,7 @@ import net
 import sys
 import lcode_os
 
-imut LCODE_VERSION = "0.1.1"
+imut LCODE_VERSION = "0.1.2"
 imut LCODE_COMMIT = "lube-c99-native-0100"
 
 fn parse_goto_spec(spec: str): Object {
