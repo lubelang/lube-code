@@ -9,7 +9,7 @@ fn lcode_home_dir(): str {
   if custom != "" {
     dir = custom
   } else {
-    imut home = sys.env("HOME", "/tmp")
+    imut home = sys.env("HOME", sys.env("USERPROFILE", sys.env("TEMP", "/tmp")))
     dir = "{home}/.lcode"
   }
   if not fs.exists(dir) { fs.make_dir(dir) }
@@ -19,6 +19,8 @@ fn lcode_home_dir(): str {
 }
 
 fn default_settings(): Object {
+  mut default_lube_path = "/Volumes/1tb_External/dev/lube/lube"
+  if sys.platform() == "windows" { default_lube_path = "lube.exe" }
   return {
     "workbench.colorTheme": "Default Dark Modern",
     "workbench.iconTheme": "vs-seti",
@@ -55,7 +57,7 @@ fn default_settings(): Object {
     "terminal.integrated.fontFamily": "Menlo, Monaco, 'Courier New', monospace",
     "terminal.integrated.defaultProfile.osx": "zsh",
     "terminal.integrated.scrollback": 5000,
-    "lube.path": "/Volumes/1tb_External/dev/lube/lube"
+    "lube.path": default_lube_path
   }
 }
 

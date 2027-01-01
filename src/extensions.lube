@@ -323,7 +323,7 @@ fn _parse_ext_dir(ext_dir: str, source_tag: str, workspace: str): Object {
 }
 
 fn scan_installed_extensions(workspace: str = ""): List {
-  imut home = sys.env("HOME", "/tmp")
+  imut home = sys.env("HOME", sys.env("USERPROFILE", "/tmp"))
   mut ws = workspace
   if ws == "" { ws = sys.cwd() }
 
@@ -331,7 +331,7 @@ fn scan_installed_extensions(workspace: str = ""): List {
   imut agy_root = "{home}/.antigravity/extensions"
   imut lc_root = "{lcode_home_dir()}/extensions"
   imut stamp = "{lcode_os.mtime_ms(vs_root)}:{lcode_os.mtime_ms(agy_root)}:{lcode_os.mtime_ms(lc_root)}:{ws}"
-  imut cache_path = "/tmp/lcode_ext_scan_cache_v3.json"
+  imut cache_path = "{lcode_home_dir()}/ext_scan_cache_v3.json"
   if fs.exists(cache_path) {
     try {
       imut cached = lcode_os.json_parse(read_file(cache_path), {})

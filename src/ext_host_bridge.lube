@@ -7,10 +7,16 @@ import sys
 import lcode_os
 
 fn resolve_lube_bin(): str {
-  imut home = sys.env("HOME", "")
+  imut custom = sys.env("LUBE_BIN", "")
+  if custom != "" and fs.exists(custom) and not fs.is_dir(custom) { return custom }
+  imut home = sys.env("HOME", sys.env("USERPROFILE", ""))
   imut candidates = [
     "/Volumes/1tb_External/dev/lube/lube",
     "{home}/.lube/bin/lube",
+    "{home}/.lube/bin/lube.exe",
+    "{home}/lube/lube.exe",
+    "C:/Program Files/Lube/lube.exe",
+    "C:/Lube/lube.exe",
     "/opt/homebrew/bin/lube",
     "/usr/local/bin/lube"
   ]
@@ -19,6 +25,7 @@ fn resolve_lube_bin(): str {
       return c
     }
   }
+  if sys.platform() == "windows" { return "lube.exe" }
   return ""
 }
 
@@ -64,13 +71,15 @@ fn check_lube_diagnostics(file_path: str, workspace: str = ""): List {
 }
 
 fn resolve_node_bin(): str {
-  imut home = sys.env("HOME", "")
+  imut home = sys.env("HOME", sys.env("USERPROFILE", ""))
   imut candidates = [
     "/opt/homebrew/bin/node",
     "/usr/local/bin/node",
     "{home}/.volta/bin/node",
     "{home}/.local/bin/node",
-    "{home}/.bun/bin/node"
+    "{home}/.bun/bin/node",
+    "C:/Program Files/nodejs/node.exe",
+    "{home}/nodejs/node.exe"
   ]
   for c in candidates {
     if c != "" and not c.starts_with("/.") and fs.exists(c) and not fs.is_dir(c) {
@@ -99,7 +108,7 @@ fn ensure_ext_host(&app) {
   if not fs.exists(host_script) { return }
   mut spawn_cwd = app.workspace
   if spawn_cwd == "" or not fs.exists(spawn_cwd) or not fs.is_dir(spawn_cwd) {
-    spawn_cwd = sys.env("HOME", "/tmp")
+    spawn_cwd = sys.env("HOME", sys.env("USERPROFILE", sys.env("TEMP", "/tmp")))
   }
   imut node_bin = resolve_node_bin()
   try {
@@ -303,6 +312,47 @@ fn poll_ext_host(&app): List {
           if ext_url.starts_with("http://") or ext_url.starts_with("https://") {
             sys.run(["open", ext_url])
           }
+        } else if ev == "open_file" {
+          ws_broadcast(&app, {
+            type: "open_file",
+            file: str(get(msg, "file", "")),
+            viewColumn: get(msg, "viewColumn", 0),
+            line: get(msg, "line", 0),
+            col: get(msg, "col", 0),
+            preview: get(msg, "preview", false),
+            preserveFocus: get(msg, "preserveFocus", false),
+            forceText: get(msg, "forceText", true)
+          })
+        } else if ev == "open_diff" {
+          ws_broadcast(&app, {
+            type: "open_diff",
+            leftUri: str(get(msg, "leftUri", "")),
+            rightUri: str(get(msg, "rightUri", "")),
+            file: str(get(msg, "file", "")),
+            title: str(get(msg, "title", "Diff")),
+            original: str(get(msg, "original", "")),
+            modified: str(get(msg, "modified", "")),
+            viewColumn: get(msg, "viewColumn", 0),
+            line: get(msg, "line", 0),
+            col: get(msg, "col", 0),
+            preview: get(msg, "preview", false),
+            preserveFocus: get(msg, "preserveFocus", false)
+          })
+        } else if ev == "close_tab" {
+          ws_broadcast(&app, {
+            type: "close_tab",
+            kind: str(get(msg, "kind", "")),
+            leftUri: str(get(msg, "leftUri", "")),
+            rightUri: str(get(msg, "rightUri", "")),
+            file: str(get(msg, "file", "")),
+            label: str(get(msg, "label", ""))
+          })
+        } else if ev == "file_edited" {
+          ws_broadcast(&app, {
+            type: "file_edited",
+            file: str(get(msg, "file", "")),
+            content: str(get(msg, "content", ""))
+          })
         } else if ev == "diagnostics" {
           mut rel_f = str(get(msg, "file", ""))
           if rel_f.starts_with(app.workspace + "/") {

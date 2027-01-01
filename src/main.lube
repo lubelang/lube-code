@@ -256,8 +256,8 @@ if not CLI_OPTS.new_window and not CLI_OPTS.dev and not CLI_OPTS.web_only {
   }
 }
 
-imut APP_DIR = detect_app_dir()
-mut initial_ws = sys.cwd()
+imut APP_DIR = detect_app_dir().replace("\\", "/")
+mut initial_ws = sys.cwd().replace("\\", "/")
 if CLI_OPTS.new_window and len(CLI_OPTS.paths) == 0 {
   initial_ws = ""
 }
@@ -299,10 +299,10 @@ if not CLI_OPTS.new_window and len(CLI_OPTS.paths) == 0 and len(CLI_OPTS.diff_fi
     }
   }
   if restored != "" {
-    initial_ws = restored
+    initial_ws = restored.replace("\\", "/")
   } else if initial_ws == "/" or initial_ws == "" {
-    imut home_dir = sys.env("HOME", "")
-    if home_dir != "" and fs.exists(home_dir) { initial_ws = home_dir }
+    imut home_dir = sys.env("HOME", sys.env("USERPROFILE", ""))
+    if home_dir != "" and fs.exists(home_dir) { initial_ws = home_dir.replace("\\", "/") }
   }
 }
 
@@ -359,7 +359,7 @@ if not APP.web_only {
   if APP.workspace == "" {
     init_url = "http://127.0.0.1:{bound_port}/?empty=1"
   } else {
-    imut ws_name = APP.workspace.split("/")[-1]
+    imut ws_name = APP.workspace.replace("\\", "/").split("/")[-1]
     init_title = "{ws_name} — Lube Code"
   }
   APP.win_id = lcode_os.window_open(init_url, init_title, 1440, 810)

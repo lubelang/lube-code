@@ -541,6 +541,19 @@
         if (mounts.has(target)) paintPane(target);
       }
     },
+    pasteText(txt, id) {
+      const target = id || focusedTermId;
+      if (!target || !txt) return false;
+      const sess = ensureSession(target);
+      sendInputTo(target, sess.bracketedPaste ? `\x1b[200~${txt}\x1b[201~` : txt);
+      return true;
+    },
+    sendInput(txt, id) {
+      const target = id || focusedTermId;
+      if (!target || !txt) return false;
+      sendInputTo(target, txt);
+      return true;
+    },
     onThemeChanged() { paintAll(); }
   };
 })();

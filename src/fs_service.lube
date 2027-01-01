@@ -5,7 +5,9 @@ import lcode_os
 
 fn resolve_workspace_path(root: str, rel_or_abs: str): str {
   if rel_or_abs == "" { return root }
-  if rel_or_abs.starts_with("/") { return rel_or_abs }
+  if rel_or_abs.starts_with("/") or rel_or_abs.starts_with("\\") or (len(rel_or_abs) >= 3 and rel_or_abs[1] == ":" and (rel_or_abs[2] == "/" or rel_or_abs[2] == "\\")) {
+    return rel_or_abs
+  }
   if root == "" or root == "/" { return "/{rel_or_abs}" }
   return "{root}/{rel_or_abs}"
 }
@@ -84,7 +86,7 @@ fn read_workspace_file(root: str, path: str): Object {
 fn write_workspace_file(root: str, path: str, content: str): Object {
   imut full = resolve_workspace_path(root, path)
   // Ensure parent dir exists
-  imut parts = full.split("/")
+  imut parts = full.replace("\\", "/").split("/")
   if len(parts) > 2 {
     imut parent = parts.slice(0, len(parts) - 1).join("/")
     if parent != "" and not fs.exists(parent) { fs.make_dir(parent) }

@@ -1304,6 +1304,7 @@ static LubeValue fn_workspace_search(LubeVM *vm, int argc, const LubeValue *argv
 /* =========================================================================
  * 6. Native macOS Desktop Window + WKWebView + NSMenu + Dialogs + Clipboard
  * ========================================================================= */
+#if defined(__APPLE__)
 typedef struct {
     char *kind;
     char *data;
@@ -1324,8 +1325,6 @@ static void push_native_ev(const char *kind, const char *data, int win_id) {
     }
     lube->lock_release(ev_lock);
 }
-
-#if defined(__APPLE__)
 typedef struct { double x, y; } CPoint;
 typedef struct { double w, h; } CSize;
 typedef struct { CPoint origin; CSize size; } CRect;
@@ -1618,6 +1617,48 @@ static id bridge_app_dock_menu(id self, SEL _cmd, id app) {
     return dmenu;
 }
 
+static void bridge_js_alert(id self, SEL _cmd, id wv, id msg, id frame, id completion) {
+    (void)self; (void)_cmd; (void)wv; (void)frame;
+    void *pool = ar_push();
+    id alert = send_id(send_id(cls("NSAlert"), "alloc"), "init");
+    send_obj(alert, "setMessageText:", msg ? msg : ns_str("Lube Code"));
+    SEND(id(*)(id, SEL, id))(alert, sel("addButtonWithTitle:"), ns_str("OK"));
+    SEND(long(*)(id, SEL))(alert, sel("runModal"));
+    if (completion) ((void (^)(void))completion)();
+    ar_pop(pool);
+}
+
+static void bridge_js_confirm(id self, SEL _cmd, id wv, id msg, id frame, id completion) {
+    (void)self; (void)_cmd; (void)wv; (void)frame;
+    void *pool = ar_push();
+    id alert = send_id(send_id(cls("NSAlert"), "alloc"), "init");
+    send_obj(alert, "setMessageText:", msg ? msg : ns_str("Confirm"));
+    SEND(id(*)(id, SEL, id))(alert, sel("addButtonWithTitle:"), ns_str("OK"));
+    SEND(id(*)(id, SEL, id))(alert, sel("addButtonWithTitle:"), ns_str("Cancel"));
+    long resp = SEND(long(*)(id, SEL))(alert, sel("runModal"));
+    if (completion) ((void (^)(signed char))completion)(resp == 1000L ? 1 : 0);
+    ar_pop(pool);
+}
+
+static void bridge_js_prompt(id self, SEL _cmd, id wv, id prompt, id def_text, id frame, id completion) {
+    (void)self; (void)_cmd; (void)wv; (void)frame;
+    void *pool = ar_push();
+    id alert = send_id(send_id(cls("NSAlert"), "alloc"), "init");
+    send_obj(alert, "setMessageText:", prompt ? prompt : ns_str("Input"));
+    SEND(id(*)(id, SEL, id))(alert, sel("addButtonWithTitle:"), ns_str("OK"));
+    SEND(id(*)(id, SEL, id))(alert, sel("addButtonWithTitle:"), ns_str("Cancel"));
+    CRect tf_r = {{0, 0}, {320, 24}};
+    id tf = SEND(id(*)(id, SEL, CRect))(send_id(cls("NSTextField"), "alloc"), sel("initWithFrame:"), tf_r);
+    if (def_text) send_obj(tf, "setStringValue:", def_text);
+    send_obj(alert, "setAccessoryView:", tf);
+    id win = send_id(alert, "window");
+    if (win) send_obj(win, "setInitialFirstResponder:", tf);
+    long resp = SEND(long(*)(id, SEL))(alert, sel("runModal"));
+    id out = (resp == 1000L) ? send_id(tf, "stringValue") : NULL;
+    if (completion) ((void (^)(id))completion)(out);
+    ar_pop(pool);
+}
+
 static int ensure_cocoa(void) {
     if (g_cocoa_ready) return g_cocoa_ready > 0;
     if (!pthread_main_np()) return 0;
@@ -1668,6 +1709,9 @@ static int ensure_cocoa(void) {
         class_addMethod(bcls, sel("application:openFiles:"), (IMP)bridge_app_open_files, "v@:@@");
         class_addMethod(bcls, sel("application:openFile:"), (IMP)bridge_app_open_file, "B@:@@");
         class_addMethod(bcls, sel("applicationDockMenu:"), (IMP)bridge_app_dock_menu, "@@:@");
+        class_addMethod(bcls, sel("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:"), (IMP)bridge_js_alert, "v@:@@@@");
+        class_addMethod(bcls, sel("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:"), (IMP)bridge_js_confirm, "v@:@@@@");
+        class_addMethod(bcls, sel("webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:"), (IMP)bridge_js_prompt, "v@:@@@@@");
         objc_registerClassPair(bcls);
     }
     g_bridge = send_id(send_id((id)bcls, "alloc"), "init");
@@ -1852,6 +1896,19 @@ static id build_nsmenu(LubeVM *vm, const char *title, LubeValue items_list) {
         if (lube->object_get(vm, it, "checked", &chk_v) && lube->truthy(chk_v)) {
             SEND(void (*)(id, SEL, long))(mitem, sel("setState:"), 1);
         }
+
+        LubeValue icon_v;
+        if (lube->object_get(vm, it, "icon", &icon_v)) {
+            const char *iname = lube->str(icon_v, NULL);
+            SEL sf_sel = sel("imageWithSystemSymbolName:accessibilityDescription:");
+            if (iname && iname[0] && SEND(signed char (*)(id, SEL, SEL))(cls("NSImage"), sel("respondsToSelector:"), sf_sel)) {
+                id img = SEND(id(*)(id, SEL, id, id))(cls("NSImage"), sf_sel, ns_str(iname), NULL);
+                if (img) {
+                    send_bool(img, "setTemplate:", 1);
+                    send_obj(mitem, "setImage:", img);
+                }
+            }
+        }
         send_obj(menu, "addItem:", mitem);
     }
     return menu;
@@ -1910,6 +1967,7 @@ static LubeValue fn_window_open(LubeVM *vm, int argc, const LubeValue *argv) {
     SEND(void (*)(id, SEL, id, id))(wv, sel("setValue:forKey:"), no_num, ns_str("drawsBackground"));
 
     send_obj(win, "setContentView:", wv);
+    send_obj(wv, "setUIDelegate:", g_bridge);
     send_void(win, "center");
 
     id nsurl = SEND(id(*)(id, SEL, id))(cls("NSURL"), sel("URLWithString:"), ns_str(url));
@@ -1972,10 +2030,6 @@ static LubeValue fn_window_pump(LubeVM *vm, int argc, const LubeValue *argv) {
         send_void(g_app, "updateWindows");
         ar_pop(pool);
     }
-#else
-    (void)argc;
-    (void)argv;
-#endif
     LubeValue list = lube->new_list(vm);
     lube->lock_acquire(ev_lock);
     for (int i = 0; i < ev_count; i++) {
@@ -1990,6 +2044,11 @@ static LubeValue fn_window_pump(LubeVM *vm, int argc, const LubeValue *argv) {
     ev_count = 0;
     lube->lock_release(ev_lock);
     return list;
+#else
+    (void)argc;
+    (void)argv;
+    return lube->new_list(vm);
+#endif
 }
 
 static LubeValue fn_window_eval(LubeVM *vm, int argc, const LubeValue *argv) {
@@ -2106,6 +2165,21 @@ static LubeValue fn_window_action(LubeVM *vm, int argc, const LubeValue *argv) {
         send_void(mw->win, "close");
     } else if (strcmp(act, "reload") == 0) {
         SEND(id(*)(id, SEL))(mw->webview, sel("reload"));
+    } else if (strncmp(act, "nativeEdit:", 11) == 0) {
+        const char *ename = act + 11;
+        const char *sel_name = NULL;
+        if (strcmp(ename, "undo") == 0) sel_name = "undo:";
+        else if (strcmp(ename, "redo") == 0) sel_name = "redo:";
+        else if (strcmp(ename, "cut") == 0) sel_name = "cut:";
+        else if (strcmp(ename, "copy") == 0) sel_name = "copy:";
+        else if (strcmp(ename, "paste") == 0) sel_name = "paste:";
+        else if (strcmp(ename, "selectAll") == 0) sel_name = "selectAll:";
+        if (sel_name && g_app) {
+            SEND(signed char (*)(id, SEL, SEL, id, id))(g_app, sel("sendAction:to:from:"), sel(sel_name), NULL, NULL);
+        } else {
+            ar_pop(pool);
+            return lube->boolean(0);
+        }
     }
     ar_pop(pool);
     return lube->boolean(1);
@@ -2318,6 +2392,28 @@ static LubeValue fn_clipboard_get(LubeVM *vm, int argc, const LubeValue *argv) {
     LubeValue res = lube->new_str(vm, u, strlen(u));
     ar_pop(pool);
     return res;
+#elif defined(_WIN32)
+    LubeValue res = lube->new_str(vm, "", 0);
+    if (!OpenClipboard(NULL)) return res;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        LPCWSTR ws = (LPCWSTR)GlobalLock(h);
+        if (ws) {
+            int nbytes = WideCharToMultiByte(CP_UTF8, 0, ws, -1, NULL, 0, NULL, NULL);
+            if (nbytes > 1) {
+                char *u8 = (char *)malloc((size_t)nbytes);
+                if (u8) {
+                    WideCharToMultiByte(CP_UTF8, 0, ws, -1, u8, nbytes, NULL, NULL);
+                    lube->release(res);
+                    res = lube->new_str(vm, u8, strlen(u8));
+                    free(u8);
+                }
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return res;
 #else
     return lube->new_str(vm, "", 0);
 #endif
@@ -2336,6 +2432,30 @@ static LubeValue fn_clipboard_set(LubeVM *vm, int argc, const LubeValue *argv) {
     int ok = SEND(signed char (*)(id, SEL, id, id))(pb, sel("setString:forType:"), ns_str(s), ns_str("public.utf8-plain-text")) != 0;
     ar_pop(pool);
     return lube->boolean(ok);
+#elif defined(_WIN32)
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, s, (int)len, NULL, 0);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (size_t)(wlen + 1) * sizeof(WCHAR));
+    if (!hMem) return lube->boolean(0);
+    LPWSTR wbuf = (LPWSTR)GlobalLock(hMem);
+    if (!wbuf) {
+        GlobalFree(hMem);
+        return lube->boolean(0);
+    }
+    if (wlen > 0) MultiByteToWideChar(CP_UTF8, 0, s, (int)len, wbuf, wlen);
+    wbuf[wlen] = L'\0';
+    GlobalUnlock(hMem);
+    if (!OpenClipboard(NULL)) {
+        GlobalFree(hMem);
+        return lube->boolean(0);
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+        CloseClipboard();
+        GlobalFree(hMem);
+        return lube->boolean(0);
+    }
+    CloseClipboard();
+    return lube->boolean(1);
 #else
     (void)len;
     return lube->boolean(0);
@@ -2437,6 +2557,50 @@ static LubeValue fn_dialog_save(LubeVM *vm, int argc, const LubeValue *argv) {
  * Plugin Entry Point
  * ========================================================================= */
 static void enrich_macos_gui_path(void) {
+#if defined(_WIN32)
+    const char *cur = getenv("PATH");
+    if (!cur) cur = "";
+    const char *up = getenv("USERPROFILE");
+    if (up && up[0]) {
+        if (!getenv("HOME") || !getenv("HOME")[0]) {
+            char hnorm[PATH_MAX];
+            size_t i = 0;
+            for (; up[i] && i + 1 < sizeof(hnorm); i++) {
+                hnorm[i] = (up[i] == '\\') ? '/' : up[i];
+            }
+            hnorm[i] = '\0';
+            setenv("HOME", hnorm, 0);
+        }
+    }
+    char exe_raw[PATH_MAX];
+    DWORD n = GetModuleFileNameA(NULL, exe_raw, (DWORD)sizeof(exe_raw));
+    char exe_dir[PATH_MAX];
+    exe_dir[0] = '\0';
+    if (n > 0 && n < sizeof(exe_raw)) {
+        exe_raw[n] = '\0';
+        for (DWORD i = 0; i < n; i++) if (exe_raw[i] == '\\') exe_raw[i] = '/';
+        char *slash = strrchr(exe_raw, '/');
+        if (slash) {
+            *slash = '\0';
+            snprintf(exe_dir, sizeof(exe_dir), "%s", exe_raw);
+            char check[PATH_MAX];
+            snprintf(check, sizeof(check), "%s/ui/workbench.js", exe_dir);
+            if (_access(check, 4) == 0) setenv("LCODE_BUNDLE_APP", exe_dir, 0);
+        }
+    }
+    char extra[4096];
+    if (up && up[0]) {
+        snprintf(extra, sizeof(extra),
+                 "%s%s%s\\.lcode\\bin;%s\\.lube\\bin;C:\\Program Files\\Lube;C:\\Program Files\\nodejs;%s",
+                 exe_dir[0] ? exe_dir : "", exe_dir[0] ? ";" : "",
+                 up, up, cur);
+    } else {
+        snprintf(extra, sizeof(extra),
+                 "%s%sC:\\Program Files\\Lube;C:\\Program Files\\nodejs;%s",
+                 exe_dir[0] ? exe_dir : "", exe_dir[0] ? ";" : "", cur);
+    }
+    setenv("PATH", extra, 1);
+#else
     const char *cur = getenv("PATH");
     if (!cur) cur = "/usr/bin:/bin:/usr/sbin:/sbin";
     const char *home = getenv("HOME");
@@ -2477,6 +2641,7 @@ static void enrich_macos_gui_path(void) {
             }
         }
     }
+#endif
 #endif
 }
 

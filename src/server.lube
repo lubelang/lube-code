@@ -203,6 +203,14 @@ fn build_init_payload_ws(&app, ws_root: str, defer_io: Bool = true, is_empty_win
     }
   }
 
+  mut initial_diags = {}
+  for rel_p in keys(initial_buffers) {
+    imut bf = initial_buffers[rel_p]
+    if get(bf, "ok", false) and rel_p.ends_with(".lube") {
+      initial_diags[rel_p] = check_lube_diagnostics(bf.fullPath, ws_root)
+    }
+  }
+
   mut ws_name = ""
   if not empty_mode {
     ws_name = ws_root.split("/")[-1]
@@ -235,7 +243,8 @@ fn build_init_payload_ws(&app, ws_root: str, defer_io: Bool = true, is_empty_win
     customEditors: get(app, "ext_custom_editors", []),
     hotCount: app.hot_count,
     openRequests: open_reqs,
-    initialBuffers: initial_buffers
+    initialBuffers: initial_buffers,
+    initialDiagnostics: initial_diags
   }
 }
 
@@ -274,6 +283,7 @@ fn switch_workspace(&app, raw_path: str): Object {
   }
   mut real_p = sys.realpath(candidate)
   if real_p == "" { real_p = candidate }
+  real_p = real_p.replace("\\", "/")
   if not fs.is_dir(real_p) {
     return {ok: false, error: "Path is not a folder: {real_p}"}
   }
@@ -336,6 +346,7 @@ fn resolve_candidate_folder(raw_path: str): Object {
   }
   mut real_p = sys.realpath(candidate)
   if real_p == "" { real_p = candidate }
+  real_p = real_p.replace("\\", "/")
   if not fs.is_dir(real_p) {
     return {ok: false, error: "Path is not a folder: {real_p}"}
   }
@@ -569,9 +580,17 @@ fn handle_ws_rpc(&app, &client, msg: Object) {
     ws_send_client(client, {id: req_id, result: {ok: true}})
     return
   }
-  if method == "ext.hover" or method == "ext.complete" or method == "ext.definition" {
+  if method == "ext.hover" or method == "ext.complete" or method == "ext.definition" or method == "ext.codeActions" or method == "ext.applyCodeAction" {
     imut sub_m = method.slice(4)
     ext_host_request(&app, client, req_id, sub_m, params)
+    return
+  }
+  if method == "ext.syncSelection" or method == "ext.syncDiagnostics" {
+    if has(app, "ext_host_proc") {
+      imut sub_m = method.slice(4)
+      ext_host_send(&app, sub_m, params)
+    }
+    ws_send_client(client, {id: req_id, result: {ok: true}})
     return
   }
   if method == "fs.tree" {
@@ -591,6 +610,9 @@ fn handle_ws_rpc(&app, &client, msg: Object) {
     if get(res, "ok", false) and p.ends_with(".lube") {
       imut diags = check_lube_diagnostics(res.fullPath, cws)
       ws_send_client(client, {type: "diagnostics", file: p, fullPath: res.fullPath, items: diags})
+      if has(app, "ext_host_proc") {
+        ext_host_send(&app, "syncDiagnostics", {file: res.fullPath, items: diags})
+      }
     }
     return
   }
@@ -602,6 +624,9 @@ fn handle_ws_rpc(&app, &client, msg: Object) {
     if get(res, "ok", false) and p.ends_with(".lube") {
       imut diags = check_lube_diagnostics(res.fullPath, cws)
       ws_send_client(client, {type: "diagnostics", file: p, fullPath: res.fullPath, items: diags})
+      if has(app, "ext_host_proc") {
+        ext_host_send(&app, "syncDiagnostics", {file: res.fullPath, items: diags})
+      }
     }
     return
   }

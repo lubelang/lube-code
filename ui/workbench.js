@@ -9,6 +9,23 @@
     try { return new URLSearchParams(location.search).get("empty") === "1"; } catch (_) { return false; }
   })();
   const IS_NATIVE_MAC_WINDOW = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lcode);
+  const IS_MAC_OS = IS_NATIVE_MAC_WINDOW || /Mac|iPhone|iPad/i.test((navigator && navigator.platform) || "");
+
+  function formatAccel(accel) {
+    const raw = String(accel || "");
+    if (!raw || IS_MAC_OS) return raw;
+    return raw.split(" ").map(part =>
+      part.replace(/⌃/g, "Ctrl+").replace(/⌥/g, "Alt+").replace(/⇧/g, "Shift+").replace(/⌘/g, "Ctrl+").replace(/\+\+/g, "+")
+    ).join(" ");
+  }
+
+  function focusActiveCodeEditor() {
+    const gIdx = Math.max(0, S.activeGroupIdx || 0);
+    const cur = activeTab(S.groups[gIdx]);
+    if (!cur || cur.kind !== "code") return;
+    const ta = document.querySelector(`#editor-mount-${gIdx} .lce-hidden-input`);
+    if (ta && typeof ta.focus === "function") ta.focus({ preventScroll: true });
+  }
 
   const S = {
     version: "0.1.0",
@@ -266,8 +283,10 @@
     root.style.setProperty("--editor-font-weight", String(fontWeight === "normal" ? "400" : fontWeight));
     root.style.setProperty("--editor-font-size", (S.settings["editor.fontSize"] || 13) + "px");
     root.style.setProperty("--editor-line-height", (S.settings["editor.lineHeight"] || 20) + "px");
+    root.style.setProperty("--editor-tab-size", String(Math.max(1, Number(S.settings["editor.tabSize"] || 2))));
     root.classList.remove("font-aliasing-auto", "font-aliasing-default", "font-aliasing-antialiased", "font-aliasing-none");
     root.classList.add("font-aliasing-" + (["auto", "default", "antialiased", "none"].includes(aliasing) ? aliasing : "auto"));
+    if (window.LCodeEditor && window.LCodeEditor.onSettingsChanged) window.LCodeEditor.onSettingsChanged();
   }
 
   function activeGroup() { return S.groups[S.activeGroupIdx] || S.groups[0]; }
@@ -309,10 +328,18 @@
       renderWorkbench();
       return;
     }
+    const ae = document.activeElement;
+    const keepOtherInput = !!(ae && ae !== document.body && !ae.closest("#editor-groups-mount") &&
+      (ae.tagName === "INPUT" || (ae.tagName === "TEXTAREA" && !ae.classList.contains("lce-hidden-input"))));
     eg.innerHTML = renderEditorGroupsHtml();
     mountEditorsOnly();
     bindEditorGroupEvents();
     renderStatusBar();
+
+    if (!keepOtherInput && !S.quickInput && !S.modalDialog && !S.ctxMenu) {
+      const ni = document.querySelector(`#editor-mount-${S.activeGroupIdx} .lce-hidden-input`);
+      if (ni) ni.focus({ preventScroll: true });
+    }
 
     // Update selected highlight in Explorer in-place without scrolling or rebuilding!
     document.querySelectorAll("#wb-sidebar [data-tpath]").forEach(el => {
@@ -339,11 +366,28 @@
     return null;
   }
 
+  function normalizeWorkspacePath(relPath) {
+    if (!relPath) return "";
+    return (S.workspace && S.workspace !== "/" && relPath.startsWith(S.workspace + "/"))
+      ? relPath.slice(S.workspace.length + 1)
+      : relPath;
+  }
+
+  function resolveTargetGroupIdx(viewColumn) {
+    const vc = Number(viewColumn || 0);
+    if (vc === -2 || vc >= 1) {
+      const targetIdx = Math.min(vc === -2 ? S.activeGroupIdx + 1 : vc - 1, 2);
+      while (S.groups.length <= targetIdx) S.groups.push({ id: S.groups.length, tabs: [], activeTabId: "" });
+      return targetIdx;
+    }
+    return S.activeGroupIdx;
+  }
+
   async function openFile(relPath, opts = {}) {
     if (!relPath) return;
     const gIdx = opts.groupIdx != null ? opts.groupIdx : S.activeGroupIdx;
     const group = S.groups[gIdx] || S.groups[0];
-    const normPath = relPath.startsWith(S.workspace + "/") ? relPath.slice(S.workspace.length + 1) : relPath;
+    const normPath = normalizeWorkspacePath(relPath);
 
     if (!opts.forceText) {
       const ce = findMatchingCustomEditor(normPath);
@@ -373,6 +417,7 @@
         cursor: { line: opts.line || 1, col: opts.col || 1 },
         selections: [],
         scrollTop: 0,
+        scrollLeft: 0,
         undoStack: [],
         redoStack: [],
         gitGutter: { added: [], modified: [], deleted: [] }
@@ -384,7 +429,10 @@
         }
       }).catch(() => {});
     } else if (opts.line) {
-      S.buffers[normPath].cursor = { line: opts.line, col: opts.col || 1 };
+      const targetLine = Number(opts.line) || 1;
+      const targetCol = Number(opts.col) || 1;
+      S.buffers[normPath].cursor = { line: targetLine, col: targetCol };
+      S.buffers[normPath].selections = [{ aLine: targetLine, aCol: targetCol, hLine: targetLine, hCol: targetCol }];
     }
 
     const tabId = "file:" + normPath;
@@ -402,12 +450,6 @@
       existing.preview = false;
     }
 
-    if (!opts.fromHistory && S.navHistory[S.navIdx] !== normPath) {
-      S.navHistory = S.navHistory.slice(0, S.navIdx + 1);
-      S.navHistory.push(normPath);
-      S.navIdx = S.navHistory.length - 1;
-    }
-
     group.activeTabId = tabId;
     S.activeGroupIdx = gIdx;
     S.selectedTreePath = normPath;
@@ -419,6 +461,7 @@
     }
     persistSession();
     renderCenterEditorsOnly();
+    if (!S.quickInput && !S.modalDialog && !S.settingsModalOpen) focusActiveCodeEditor();
     const openedBuf = S.buffers[normPath];
     if (openedBuf && !openedBuf.binary) {
       rpc("ext.docSync", { kind: "docOpen", file: normPath, langId: openedBuf.language.id, content: openedBuf.content }).catch(() => {});
@@ -462,21 +505,25 @@
       group.tabs.push(t);
     } else {
       t.diffData = diff;
+      delete t.diffScrollTop;
     }
     group.activeTabId = tabId;
     renderCenterEditorsOnly();
   }
 
   async function openCompareFiles(leftPath, rightPath) {
-    const lRes = await rpc("fs.read", { path: leftPath });
-    const rRes = await rpc("fs.read", { path: rightPath });
+    const [lRes, rRes] = await Promise.all([rpc("fs.read", { path: leftPath }), rpc("fs.read", { path: rightPath })]);
     const group = activeGroup();
     const tabId = `diff:${leftPath}<->${rightPath}`;
     const title = `${leftPath.split("/").pop()} ↔ ${rightPath.split("/").pop()}`;
     const diffData = { file: rightPath, original: lRes.content || "", modified: rRes.content || "" };
     const existing = group.tabs.find(x => x.id === tabId);
-    if (existing) existing.diffData = diffData;
-    else group.tabs.push({ id: tabId, kind: "diff", title, path: rightPath, diffData });
+    if (existing) {
+      existing.diffData = diffData;
+      delete existing.diffScrollTop;
+    } else {
+      group.tabs.push({ id: tabId, kind: "diff", title, path: rightPath, diffData });
+    }
     group.activeTabId = tabId;
     renderCenterEditorsOnly();
   }
@@ -491,6 +538,38 @@
     renderCenterEditorsOnly();
   }
 
+  function openInputModal(message, defaultValue = "", placeholder = "", okLabel = "OK") {
+    return new Promise((resolve) => {
+      S.openMenuIdx = -1;
+      S.ctxMenu = null;
+      S.modalDialog = {
+        severity: "info",
+        message,
+        isInput: true,
+        inputValue: defaultValue,
+        placeholder,
+        actions: [okLabel],
+        onResolve: (val) => resolve(val == null ? null : String(val))
+      };
+      renderOverlays();
+    });
+  }
+
+  function openConfirmModal(message, detail = "", okLabel = "OK") {
+    return new Promise((resolve) => {
+      S.openMenuIdx = -1;
+      S.ctxMenu = null;
+      S.modalDialog = {
+        severity: "warning",
+        message,
+        detail,
+        actions: [okLabel],
+        onResolve: (ok) => resolve(Boolean(ok))
+      };
+      renderOverlays();
+    });
+  }
+
   async function saveActiveFile(saveAs = false) {
     const tab = activeTab();
     if (!tab || tab.kind !== "code") return;
@@ -498,9 +577,14 @@
     if (!buf) return;
     let targetPath = tab.path;
     if (saveAs || targetPath.startsWith("Untitled-")) {
-      const entered = prompt("Save As (workspace-relative path):", targetPath.startsWith("Untitled-") ? "untitled.lube" : targetPath);
-      if (!entered) return;
-      targetPath = entered;
+      const entered = await openInputModal(
+        "Save As (workspace-relative path):",
+        targetPath.startsWith("Untitled-") ? "untitled.lube" : targetPath,
+        "e.g. src/main.lube",
+        "Save"
+      );
+      if (!entered || !entered.trim()) return;
+      targetPath = entered.trim();
     }
     const res = await rpc("fs.write", { path: targetPath, content: buf.content });
     if (res && res.ok) {
@@ -716,28 +800,42 @@
       case "workbench.action.openGlobalKeybindings": openSpecialTab("keybindings", "Keyboard Shortcuts"); break;
       case "workbench.action.openWalkthrough": openSpecialTab("welcome", "Welcome"); break;
       case "workbench.action.files.newUntitledFile": {
+        if (S.agentsWindowMode) {
+          S.agentsWindowMode = false;
+          renderWorkbench();
+        }
         let n = 1;
         while (S.buffers[`Untitled-${n}`]) n++;
         const name = `Untitled-${n}`;
         S.buffers[name] = {
           path: name, fullPath: name, binary: false, content: "", savedContent: "",
-          language: { id: "lube", label: "Lube" }, cursor: { line: 1, col: 1 }, selections: [],
-          scrollTop: 0, undoStack: [], redoStack: [], gitGutter: {}
+          language: { id: "lube", label: "Lube" }, cursor: { line: 1, col: 1 },
+          selections: [{ aLine: 1, aCol: 1, hLine: 1, hCol: 1 }],
+          scrollTop: 0, scrollLeft: 0, undoStack: [], redoStack: [], gitGutter: {}
         };
         const g = activeGroup();
         g.tabs.push({ id: "file:" + name, kind: "code", title: name, path: name, preview: false, dirty: true });
         g.activeTabId = "file:" + name;
         renderCenterEditorsOnly();
+        focusActiveCodeEditor();
         break;
       }
       case "explorer.newFile": {
-        const p = prompt("New File path (relative to workspace):");
-        if (p) { await rpc("fs.create", { path: p, isDir: false, content: "" }); await refreshExplorerAndGit(); openFile(p); }
+        const p = await openInputModal("New File path (relative to workspace):", "", "e.g. src/new_file.lube", "Create File");
+        if (p && p.trim()) {
+          const clean = p.trim();
+          await rpc("fs.create", { path: clean, isDir: false, content: "" });
+          await refreshExplorerAndGit();
+          await openFile(clean, { preview: false });
+        }
         break;
       }
       case "explorer.newFolder": {
-        const p = prompt("New Folder path (relative to workspace):");
-        if (p) { await rpc("fs.create", { path: p, isDir: true }); await refreshExplorerAndGit(); }
+        const p = await openInputModal("New Folder path (relative to workspace):", "", "e.g. src/utils", "Create Folder");
+        if (p && p.trim()) {
+          await rpc("fs.create", { path: p.trim(), isDir: true });
+          await refreshExplorerAndGit();
+        }
         break;
       }
       case "workbench.files.action.collapseExplorerFolders":
@@ -898,22 +996,58 @@
         break;
       case "antigravity.panel.focus":
       case "antigravity.toggleChatFocus":
-        S.activeActivity = "extvc:antigravity-sidebar";
-        S.sidebarVisible = true;
-        renderWorkbench();
+        if (isRealExtWebviewInstalled("google.google-antigravity")) {
+          focusExtensionContainerById("google.google-antigravity");
+          await ensureExtWebviewReady("google.google-antigravity", "antigravity.panel");
+        } else {
+          S.activeActivity = "extvc:antigravity-sidebar";
+          S.sidebarVisible = true;
+          renderWorkbench();
+        }
         break;
       case "antigravity.startNewConversation":
-        S.chatHistories["antigravity-sidebar"] = [];
-        S.activeActivity = "extvc:antigravity-sidebar";
-        S.sidebarVisible = true;
-        renderWorkbench();
+        if (isRealExtWebviewInstalled("google.google-antigravity")) {
+          focusExtensionContainerById("google.google-antigravity");
+          await ensureExtWebviewReady("google.google-antigravity", "antigravity.panel");
+          await rpc("command.exec", { command: "antigravity.startNewConversation", extId: "google.google-antigravity", args: [] }).catch(() => {});
+        } else {
+          S.chatHistories["antigravity-sidebar"] = [];
+          S.activeActivity = "extvc:antigravity-sidebar";
+          S.sidebarVisible = true;
+          renderWorkbench();
+        }
         break;
-      case "antigravity.addFileToChat": {
+      case "antigravity.addFileToChat":
+      case "antigravity.insertSnippet": {
         const cur = activeTab();
-        S.activeActivity = "extvc:antigravity-sidebar";
-        S.sidebarVisible = true;
-        pushAgentMessage("antigravity-sidebar", "Antigravity", "user", cur && cur.path ? `Added @${cur.path} to Antigravity context.` : "Opened Antigravity chat.");
-        renderWorkbench();
+        if (isRealExtWebviewInstalled("google.google-antigravity")) {
+          focusExtensionContainerById("google.google-antigravity");
+          await ensureExtWebviewReady("google.google-antigravity", "antigravity.panel");
+          if (cur && cur.kind === "code" && cur.path && window.LCodeEditor && window.LCodeEditor.syncSelection) {
+            await window.LCodeEditor.syncSelection(S.activeGroupIdx);
+          }
+          await rpc("command.exec", { command: cmd, extId: "google.google-antigravity", args: [] }).catch(() => {});
+        } else {
+          S.activeActivity = "extvc:antigravity-sidebar";
+          S.sidebarVisible = true;
+          pushAgentMessage("antigravity-sidebar", "Antigravity", "user", cur && cur.path ? `Added @${cur.path} to Antigravity context.` : "Opened Antigravity chat.");
+          renderWorkbench();
+        }
+        break;
+      }
+      case "inlineChat.start":
+      case "workbench.action.quickchat.toggle": {
+        const cur = activeTab();
+        if (cur && cur.kind === "code" && window.LCodeEditor && window.LCodeEditor.execCommand) {
+          if (window.LCodeEditor.execCommand(S.activeGroupIdx, "inlineChat.start")) break;
+        }
+        execCommand("workbench.panel.chat.view.copilot.focus");
+        break;
+      }
+      case "editor.action.quickFix": {
+        if (window.LCodeEditor && window.LCodeEditor.execCommand) {
+          window.LCodeEditor.execCommand(S.activeGroupIdx, "editor.action.quickFix");
+        }
         break;
       }
       case "workbench.action.toggleActivityBarVisibility": S.activityBarVisible = !S.activityBarVisible; renderWorkbench(); break;
@@ -1123,7 +1257,7 @@
         const cur = activeTab();
         if (cur && cur.path) {
           const full = cur.path.startsWith("/") || !S.workspace ? cur.path : `${S.workspace}/${cur.path}`;
-          await rpc("clipboard.set", { text: full });
+          writeClipboardText(full);
           notify(`Copied path: ${full}`);
         }
         break;
@@ -1131,7 +1265,7 @@
       case "copyRelativeFilePath": {
         const cur = activeTab();
         if (cur && cur.path) {
-          await rpc("clipboard.set", { text: cur.path });
+          writeClipboardText(cur.path);
           notify(`Copied relative path: ${cur.path}`);
         }
         break;
@@ -1196,8 +1330,27 @@
       case "workbench.action.terminal.runActiveFile":
         await execCommand("lube.runFile");
         break;
+      case "workbench.action.terminal.runSelectedText": {
+        const selText = (window.LCodeEditor && window.LCodeEditor.getSelectedText)
+          ? window.LCodeEditor.getSelectedText(S.activeGroupIdx) : "";
+        if (selText) {
+          S.panelVisible = true; S.activePanelTab = "terminal";
+          await ensureTerminal();
+          renderWorkbench();
+          rpc("term.input", { id: S.activeTermId, data: selText.replace(/\r?\n$/, "") + "\r" });
+        }
+        break;
+      }
       case "workbench.action.terminal.newInNewWindow":
         await execCommand("workbench.action.terminal.new");
+        break;
+      case "undo":
+      case "redo":
+      case "editor.action.clipboardCopyAction":
+      case "editor.action.clipboardCutAction":
+      case "editor.action.clipboardPasteAction":
+      case "editor.action.selectAll":
+        await handleGlobalEditCommand(cmd);
         break;
       case "workbench.action.openLicenseUrl":
         await openFile("LICENSE").catch(() => notify("MIT License © 2026 Lube Language Contributors"));
@@ -1228,13 +1381,175 @@
         if (res && res.ok) notify(`Removed 'lcode' from ${(res.removed || []).join(", ") || "PATH"}`);
         break;
       }
-      default:
-        if (window.LCodeEditor && window.LCodeEditor.execCommand && window.LCodeEditor.execCommand(S.activeGroupIdx, cmd, arg)) return;
+      default: {
+        const edRes = (window.LCodeEditor && window.LCodeEditor.execCommand)
+          ? window.LCodeEditor.execCommand(S.activeGroupIdx, cmd, arg) : false;
+        if (edRes) {
+          if (typeof edRes.then === "function") await edRes;
+          return;
+        }
         try { await rpc("command.exec", { command: cmd, args: arg ? [arg] : [] }); } catch (_) { notify(`Executed: ${cmd}`); }
         break;
+      }
     }
   }
   window.lcodeExec = execCommand;
+
+  function writeClipboardText(text) {
+    const str = String(text ?? "");
+    window._lcodeClipboardText = str;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(str).catch(() => {});
+    }
+    rpc("clipboard.set", { text: str }).catch(() => {});
+  }
+
+  async function readClipboardText() {
+    try {
+      const nativeTxt = await rpc("clipboard.get");
+      if (typeof nativeTxt === "string" && nativeTxt.length > 0) return nativeTxt;
+    } catch (_) {}
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      try {
+        const webTxt = await navigator.clipboard.readText();
+        if (typeof webTxt === "string" && webTxt.length > 0) return webTxt;
+      } catch (_) {}
+    }
+    return typeof window._lcodeClipboardText === "string" ? window._lcodeClipboardText : "";
+  }
+  window.lcodeClipboard = { read: readClipboardText, write: writeClipboardText };
+
+  async function handleGlobalEditCommand(cmd) {
+    let doc = document;
+    let ae = document.activeElement;
+    if (ae && ae.tagName === "IFRAME") {
+      try {
+        if (ae.contentDocument) {
+          doc = ae.contentDocument;
+          ae = doc.activeElement;
+        }
+      } catch (_) {}
+    }
+
+    const isUiTextField = ae && !ae.classList.contains("lce-hidden-input") && !ae.classList.contains("lct-input") && (
+      (ae.tagName === "INPUT" && /^(text|search|url|tel|password|email|number)$/i.test(ae.type || "text")) ||
+      ae.tagName === "TEXTAREA"
+    );
+    if (isUiTextField) {
+      const st = ae.selectionStart ?? 0;
+      const en = ae.selectionEnd ?? 0;
+      if (cmd === "editor.action.selectAll") { ae.select(); return true; }
+      if (cmd === "editor.action.clipboardCopyAction") {
+        if (en > st) writeClipboardText(ae.value.slice(st, en));
+        return true;
+      }
+      if (cmd === "editor.action.clipboardCutAction") {
+        if (en > st && !ae.readOnly && !ae.disabled) {
+          writeClipboardText(ae.value.slice(st, en));
+          ae.setRangeText("", st, en, "end");
+          ae.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        return true;
+      }
+      if (cmd === "editor.action.clipboardPasteAction") {
+        const txt = await readClipboardText();
+        if (txt && !ae.readOnly && !ae.disabled) {
+          const pSt = ae.selectionStart ?? ae.value.length;
+          const pEn = ae.selectionEnd ?? ae.value.length;
+          ae.setRangeText(txt, pSt, pEn, "end");
+          ae.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        return true;
+      }
+      if (cmd === "undo" || cmd === "redo") {
+        let ok = false;
+        try { ok = doc.execCommand(cmd); } catch (_) {}
+        if (!ok) await rpc("window.action", { action: "nativeEdit:" + cmd }).catch(() => {});
+        return true;
+      }
+    }
+
+    if (ae && ae.isContentEditable) {
+      if (cmd === "editor.action.clipboardCopyAction" || cmd === "editor.action.clipboardCutAction") {
+        const sel = (doc.getSelection && doc.getSelection().toString()) || "";
+        if (sel) writeClipboardText(sel);
+        if (cmd === "editor.action.clipboardCutAction") { try { doc.execCommand("delete"); } catch (_) {} }
+        return true;
+      }
+      if (cmd === "editor.action.clipboardPasteAction") {
+        const txt = await readClipboardText();
+        if (txt) { try { doc.execCommand("insertText", false, txt); } catch (_) {} }
+        return true;
+      }
+      try { doc.execCommand(cmd === "editor.action.selectAll" ? "selectAll" : cmd); } catch (_) {}
+      return true;
+    }
+
+    if (ae && (ae.classList.contains("lct-input") || (ae.closest && ae.closest(".lct-wrap")))) {
+      const sel = (doc.getSelection && doc.getSelection().toString()) || "";
+      if (cmd === "editor.action.clipboardCopyAction" && sel) {
+        writeClipboardText(sel);
+        return true;
+      }
+      if (cmd === "editor.action.clipboardPasteAction") {
+        const txt = await readClipboardText();
+        if (txt && window.LCodeTerminal && window.LCodeTerminal.pasteText) window.LCodeTerminal.pasteText(txt);
+        return true;
+      }
+      if (cmd === "editor.action.selectAll") {
+        const scr = document.querySelector("#terminal-host .lct-screen");
+        if (scr && doc.getSelection) {
+          const r = doc.createRange();
+          r.selectNodeContents(scr);
+          const s = doc.getSelection();
+          s.removeAllRanges();
+          s.addRange(r);
+        }
+        return true;
+      }
+    }
+
+    const domSel = (doc.getSelection && doc.getSelection().toString()) || "";
+    const inEditorInput = ae && (ae.classList.contains("lce-hidden-input") || ae.classList.contains("lce-scroller"));
+    if (cmd === "editor.action.clipboardCopyAction" && domSel && !inEditorInput) {
+      writeClipboardText(domSel);
+      return true;
+    }
+
+    const cur = activeTab();
+    if (cmd === "editor.action.selectAll" && cur && cur.kind === "diff" && !inEditorInput) {
+      const diffPane = document.querySelector(`#editor-mount-${S.activeGroupIdx} #diff-right`) ||
+                       document.querySelector(`#editor-mount-${S.activeGroupIdx} .diff-container`);
+      if (diffPane && doc.getSelection) {
+        const r = doc.createRange();
+        r.selectNodeContents(diffPane);
+        const s = doc.getSelection();
+        s.removeAllRanges();
+        s.addRange(r);
+        return true;
+      }
+    }
+
+    if (doc === document && window.LCodeEditor && window.LCodeEditor.execCommand) {
+      const edRes = window.LCodeEditor.execCommand(S.activeGroupIdx, cmd);
+      if (edRes) {
+        if (typeof edRes.then === "function") await edRes;
+        return true;
+      }
+    }
+    if (doc !== document) {
+      const nativeMap = {
+        "undo": "undo",
+        "redo": "redo",
+        "editor.action.clipboardCopyAction": "copy",
+        "editor.action.clipboardCutAction": "cut",
+        "editor.action.clipboardPasteAction": "paste",
+        "editor.action.selectAll": "selectAll"
+      };
+      if (nativeMap[cmd]) await rpc("window.action", { action: "nativeEdit:" + nativeMap[cmd] }).catch(() => {});
+    }
+    return false;
+  }
 
   function setZoom(z) { document.documentElement.style.setProperty("--zoom-scale", String(Number(z.toFixed(2)))); }
 
@@ -1453,24 +1768,44 @@
     }
   }
 
+  function menuIconSvg(it) {
+    if (!it) return "";
+    let svg = (typeof it.icon === "string" && it.icon.trim().startsWith("<svg")) ? it.icon : "";
+    if (!svg) {
+      const cmd = String(it.command || "");
+      if (cmd === "undo") svg = I.undo;
+      else if (cmd === "redo") svg = I.redo;
+      else if (cmd === "editor.action.clipboardCutAction") svg = I.cut;
+      else if (cmd === "editor.action.clipboardCopyAction" || cmd === "copyFilePath" || cmd === "copyRelativeFilePath") svg = I.copyCode;
+      else if (cmd === "editor.action.clipboardPasteAction") svg = I.paste;
+      else if (cmd === "editor.action.selectAll") svg = I.selectAll;
+      else if (cmd === "actions.find" || cmd === "editor.action.startFindReplaceAction" || cmd === "workbench.action.findInFiles") svg = I.searchSm;
+      else if (cmd === "editor.action.quickFix") svg = I.lightbulb;
+      else if (cmd === "inlineChat.start") svg = I.chatSparkle;
+      else if (cmd === "antigravity.insertSnippet") svg = I.plus;
+    }
+    return svg ? svg.replace(/width="\d+" height="\d+"/, 'width="13" height="13"') : "";
+  }
+
   function renderMenuItemsHtml(items) {
     const chkSvg = I.check.replace('width="16" height="16"', 'width="13" height="13"');
     return (items || []).map(it => {
       if (it.separator) return `<div class="menu-sep"></div>`;
       const checked = isMenuItemChecked(it);
+      const leadSvg = checked ? chkSvg : menuIconSvg(it);
       const dispLabel = (it.command && it.command.startsWith("open_recent:") && it.label.length > 48)
         ? ("…" + it.label.slice(-46))
         : it.label;
       if (it.submenu) {
         return `<div class="menu-item has-submenu" title="${esc(it.label)}">
-          <span class="menu-item-left"><span class="menu-check">${checked ? chkSvg : ""}</span><span>${esc(dispLabel)}</span></span>
+          <span class="menu-item-left"><span class="menu-check">${leadSvg}</span><span>${esc(dispLabel)}</span></span>
           <span class="accel">${I.chevronRight}</span>
           <div class="submenu-panel">${renderMenuItemsHtml(it.submenu)}</div>
         </div>`;
       }
       return `<div class="menu-item" ${it.winId ? `data-focuswin="${it.winId}"` : `data-cmd="${esc(it.command || "")}"`} title="${esc(it.label)}">
-        <span class="menu-item-left"><span class="menu-check">${checked ? chkSvg : ""}</span><span>${esc(dispLabel)}</span></span>
-        <span class="accel">${esc(it.accel || "")}</span>
+        <span class="menu-item-left"><span class="menu-check">${leadSvg}</span><span>${esc(dispLabel)}</span></span>
+        <span class="accel">${esc(formatAccel(it.accel || ""))}</span>
       </div>`;
     }).join("");
   }
@@ -1905,6 +2240,7 @@
       S.copilot.streamingId = "";
       rerenderVisibleCopilotContainers();
     });
+    return streamId;
   }
 
   function pushAgentMessage(chatKey, agentName, role, text) {
@@ -1914,10 +2250,9 @@
 
   function handleAgentPrompt(chatKey, agentName, rawPrompt) {
     const prompt = (rawPrompt || "").trim();
-    if (!prompt) return;
+    if (!prompt) return "";
     if (chatKey === "copilot-chat") {
-      submitCopilotPrompt(prompt);
-      return;
+      return submitCopilotPrompt(prompt);
     }
     pushAgentMessage(chatKey, agentName, "user", prompt);
     const streamId = `${chatKey}-${Date.now()}`;
@@ -1925,9 +2260,11 @@
     const histArr = S.chatHistories[chatKey];
     const targetMsg = histArr[histArr.length - 1];
     targetMsg._streamId = streamId;
-
     const cur = activeTab();
     const activeFile = (cur && cur.kind === "code" && cur.path) ? cur.path : "";
+    const selection = (activeFile && window.LCodeEditor && window.LCodeEditor.getSelectedText)
+      ? (window.LCodeEditor.getSelectedText(S.activeGroupIdx) || "")
+      : "";
     rpc("copilot.chatStream", {
       streamId,
       sessionId: chatKey,
@@ -1935,13 +2272,15 @@
       mode: "Agent",
       model: S.aiUi.copModel || "Auto",
       activeFile,
+      selection,
       attachments: [],
-      tools: [],
+      tools: Object.keys(S.copilot.enabledTools).filter(k => S.copilot.enabledTools[k]),
       history: histArr.slice(0, -2).map(m => ({ role: m.role, text: m.text }))
     }).catch(err => {
       targetMsg.text = `Error: ${err.message}`;
       renderWorkbench();
     });
+    return streamId;
   }
 
   function renderChatThreadMessages(msgs, badgeIconSvg) {
@@ -2558,11 +2897,16 @@
   let sashSyncRaf = 0;
   let tbRegionsSynced = false;
 
+  function hasAnyBlockingPopup() {
+    return S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!S.settingsModalOpen ||
+      !!(S.copilot && S.copilot.popover) || !!(window.LCodeEditor && window.LCodeEditor.hasOpenPopup && window.LCodeEditor.hasOpenPopup());
+  }
+
   function syncNativeTitlebarHitRegions() {
     if (!IS_NATIVE_MAC_WINDOW) return;
     try {
       const tb = document.getElementById("wb-titlebar");
-      const blocked = (S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!S.settingsModalOpen || !!(S.copilot && S.copilot.popover) || isSashDragging || isItemDragging) ? 1 : 0;
+      const blocked = (hasAnyBlockingPopup() || isSashDragging || isItemDragging) ? 1 : 0;
       if (!tb || S.zenMode) {
         window.webkit.messageHandlers.lcode.postMessage(`__lcode_tb:0|${blocked}|0|`);
         tbRegionsSynced = true;
@@ -2672,7 +3016,7 @@
   }
 
   function syncLiveWebviewBounds() {
-    const hasBlockingPopup = isSashDragging || isItemDragging || S.openMenuIdx >= 0 || !!S.quickInput || !!S.ctxMenu || !!S.modalDialog || !!S.settingsModalOpen || !!(S.copilot && S.copilot.popover);
+    const hasBlockingPopup = isSashDragging || isItemDragging || hasAnyBlockingPopup();
     const visibleSlots = new Map();
     if (!S.zenMode) {
       document.querySelectorAll(".wb-wv-slot[data-wvid]").forEach(slot => {
@@ -2702,6 +3046,7 @@
     }
     syncNativeTitlebarHitRegions();
   }
+  window.lcodeSyncPopups = syncLiveWebviewBounds;
 
   window.addEventListener("resize", syncLiveWebviewBounds);
   if (typeof ResizeObserver === "function") {
@@ -2725,6 +3070,69 @@
       rpc("webview.message", { viewId: d.viewId, payload: d.payload }).catch(() => {});
     }
   });
+
+  function findExtensionContainer(extId) {
+    const low = String(extId || "").toLowerCase();
+    for (const list of [S.activityContainers || [], S.secondaryContainers || []]) {
+      const found = list.find(vc => String(vc.extId || "").toLowerCase() === low && (vc.views || []).some(v => v.viewType === "webview"));
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function isRealExtWebviewInstalled(extId) {
+    return !!findExtensionContainer(extId);
+  }
+
+  function focusExtensionContainerById(extId, preserveEditor = false) {
+    const vc = findExtensionContainer(extId);
+    if (!vc) return null;
+    if (!S.agentsWindowMode) {
+      const inPrimary = (S.activityContainers || []).some(x => x.id === vc.id);
+      if (inPrimary) {
+        S.activeActivity = "extvc:" + vc.id;
+        if (preserveEditor && S.sidebarVisible && document.getElementById("wb-sidebar")) {
+          renderSidebar();
+          return vc;
+        }
+        S.sidebarVisible = true;
+      } else {
+        if (preserveEditor && S.auxVisible && document.getElementById("wb-auxbar")) {
+          S.auxMode = "extvc:" + vc.id;
+          const aux = document.getElementById("wb-auxbar");
+          aux.innerHTML = renderAuxBarInnerHtml();
+          bindAuxBarEvents(aux);
+          syncLiveWebviewBounds();
+          return vc;
+        }
+        S.auxVisible = true;
+        S.auxMode = "extvc:" + vc.id;
+      }
+      renderWorkbench();
+    }
+    return vc;
+  }
+
+  async function ensureExtWebviewReady(extId, viewId) {
+    if (!extId || !viewId) return false;
+    if (S.webviewGens[viewId]) {
+      ensureLiveWebviewIframe(viewId, S.webviewGens[viewId]);
+      return true;
+    }
+    S.webviewRequested[viewId] = true;
+    try {
+      const res = await rpc("webview.resolve", { extId, viewId, force: false });
+      if (res && res.ok && res.gen) {
+        S.webviewGens[viewId] = res.gen;
+        ensureLiveWebviewIframe(viewId, res.gen);
+        document.querySelectorAll(`.wb-wv-slot[data-wvid="${CSS.escape(viewId)}"]`).forEach(s => { s.innerHTML = ""; });
+        syncLiveWebviewBounds();
+        return true;
+      }
+    } catch (_) {}
+    S.webviewRequested[viewId] = false;
+    return false;
+  }
 
   function requestExtensionWebviewResolve(extId, viewId, force = false) {
     if (!extId || !viewId) return;
@@ -3067,7 +3475,7 @@
         <div class="sb-section-hdr ${S.showOpenEditors ? "" : "no-top-border"}" id="tog-workspace-tree">
           <span class="left">${S.workspaceTreeExpanded !== false ? I.chevronDown : I.chevronRight} <span>${esc(S.workspaceName)}</span></span>
           <div class="hdr-hover-actions">
-            <span class="icon-btn" data-cmd="explorer.newFile" title="New File...">${I.newFile}</span>
+            <span class="icon-btn" data-cmd="explorer.newFile" title="New File... (${esc(formatAccel("⌃⌥⌘N"))})">${I.newFile}</span>
             <span class="icon-btn" data-cmd="explorer.newFolder" title="New Folder...">${I.newFolder}</span>
             <span class="icon-btn" id="btn-refresh-tree" title="Refresh Explorer">${I.refresh}</span>
             <span class="icon-btn" data-cmd="workbench.files.action.collapseExplorerFolders" title="Collapse Folders in Explorer">${I.collapseAll}</span>
@@ -3291,15 +3699,19 @@
   }
 
   function renderEmptyWatermarkHtml() {
+    const modKey = IS_MAC_OS ? "⌘" : "Ctrl";
+    const shiftKey = IS_MAC_OS ? "⇧" : "Shift";
+    const ctrlKey = IS_MAC_OS ? "⌃" : "Ctrl";
     return `
       <div class="empty-watermark">
         <div class="wm-logo">${I.watermarkLogo}</div>
         <div class="wm-shortcuts">
-          <span class="lbl">Show All Commands</span><span><span class="wm-key">⇧</span> <span class="wm-key">⌘</span> <span class="wm-key">P</span></span>
-          <span class="lbl">Go to File</span><span><span class="wm-key">⌘</span> <span class="wm-key">P</span></span>
-          <span class="lbl">Find in Files</span><span><span class="wm-key">⇧</span> <span class="wm-key">⌘</span> <span class="wm-key">F</span></span>
+          <span class="lbl">New Text File</span><span><span class="wm-key">${modKey}</span> <span class="wm-key">N</span></span>
+          <span class="lbl">Show All Commands</span><span><span class="wm-key">${shiftKey}</span> <span class="wm-key">${modKey}</span> <span class="wm-key">P</span></span>
+          <span class="lbl">Go to File</span><span><span class="wm-key">${modKey}</span> <span class="wm-key">P</span></span>
+          <span class="lbl">Find in Files</span><span><span class="wm-key">${shiftKey}</span> <span class="wm-key">${modKey}</span> <span class="wm-key">F</span></span>
           <span class="lbl">Start Debugging</span><span><span class="wm-key">F5</span></span>
-          <span class="lbl">Toggle Terminal</span><span><span class="wm-key">⌃</span> <span class="wm-key">\`</span></span>
+          <span class="lbl">Toggle Terminal</span><span><span class="wm-key">${ctrlKey}</span> <span class="wm-key">\`</span></span>
         </div>
       </div>
     `;
@@ -3313,11 +3725,11 @@
           <div class="sub">Editing evolved</div>
           <div class="w-section">
             <h3>Start</h3>
-            <div class="w-link" data-cmd="workbench.action.files.newUntitledFile">${I.newFile} <span>New File...</span></div>
-            <div class="w-link" data-cmd="workbench.action.files.openFileFolder">${I.files.replace('width="24" height="24"', 'width="16" height="16"')} <span>Open...</span></div>
+            <div class="w-link" data-cmd="workbench.action.files.newUntitledFile">${I.newFile} <span>New File...</span><span class="w-kb">${esc(formatAccel("⌘N"))}</span></div>
+            <div class="w-link" data-cmd="workbench.action.files.openFileFolder">${I.files.replace('width="24" height="24"', 'width="16" height="16"')} <span>Open...</span><span class="w-kb">${esc(formatAccel("⌘O"))}</span></div>
             <div class="w-link" data-cmd="workbench.action.files.openFolder">${I.folder} <span>Open Folder...</span></div>
             <div class="w-link" data-cmd="workbench.view.scm">${I.branch} <span>Clone Git Repository...</span></div>
-            <div class="w-link" data-cmd="workbench.action.terminal.new">${I.terminal} <span>Open Integrated Terminal...</span></div>
+            <div class="w-link" data-cmd="workbench.action.terminal.new">${I.terminal} <span>Open Integrated Terminal...</span><span class="w-kb">${esc(formatAccel("⌃⇧`"))}</span></div>
           </div>
           <div class="w-section">
             <h3>Recent</h3>
@@ -3708,7 +4120,7 @@
             ${S.commands.map(c => `
               <tr style="border-bottom:1px solid rgba(128,128,128,0.1);cursor:pointer" data-cmd="${esc(c.command)}">
                 <td style="padding:7px 8px">${esc(c.title)}</td>
-                <td style="padding:7px 8px">${c.keybinding ? `<span class="qi-kb">${esc(c.keybinding)}</span>` : "—"}</td>
+                <td style="padding:7px 8px">${c.keybinding ? `<span class="qi-kb">${esc(formatAccel(c.keybinding))}</span>` : "—"}</td>
                 <td style="padding:7px 8px;font-family:var(--vscode-mono);opacity:0.65">${esc(c.command)}</td>
               </tr>
             `).join("")}
@@ -3770,9 +4182,27 @@
         <div class="tabs-header">
           <div class="tabs-scroll">${tabsHtml}</div>
           <div class="tab-actions-bar">
-            ${cur && cur.kind === "code" ? `<span class="icon-btn" data-cmd="lube.runFile" title="Run File">${I.play}</span>` : ""}
-            ${cur && cur.path && cur.path.endsWith(".md") ? `<span class="icon-btn" data-cmd="markdown.showPreview" title="Open Preview">${I.eye}</span>` : ""}
-            <span class="icon-btn" data-cmd="workbench.action.splitEditor" title="Split Editor Right (⌘\\)">${I.split}</span>
+            ${cur && cur.kind === "diff" ? `
+              <div class="diff-nav-group" data-diff-nav-group="${gIdx}">
+                <span class="diff-nav-count" data-diff-count="${gIdx}"></span>
+                <span class="icon-btn" data-diff-nav="prev" data-gidx="${gIdx}" title="Previous Change (⇧⌥F3 / ⇧F7)">${I.arrowUp}</span>
+                <span class="icon-btn" data-diff-nav="next" data-gidx="${gIdx}" title="Next Change (⌥F3 / F7)">${I.arrowDown}</span>
+              </div>
+            ` : ""}
+            ${cur && cur.kind === "code" ? `
+              <span class="icon-btn" data-cmd="undo" title="Undo (${esc(formatAccel("⌘Z"))})">${I.undo}</span>
+              <span class="icon-btn" data-cmd="redo" title="Redo (${esc(formatAccel("⇧⌘Z"))})">${I.redo}</span>
+              <span class="icon-btn" data-cmd="editor.action.clipboardCutAction" title="Cut (${esc(formatAccel("⌘X"))})">${I.cut}</span>
+              <span class="icon-btn" data-cmd="editor.action.clipboardCopyAction" title="Copy (${esc(formatAccel("⌘C"))})">${I.copyCode}</span>
+              <span class="icon-btn" data-cmd="editor.action.clipboardPasteAction" title="Paste (${esc(formatAccel("⌘V"))})">${I.paste}</span>
+              <span class="tab-actions-sep"></span>
+              <span class="icon-btn" data-cmd="lube.runFile" title="Run File">${I.play}</span>
+            ` : (cur && cur.kind === "diff" ? `
+              <span class="icon-btn" data-cmd="editor.action.clipboardCopyAction" title="Copy (${esc(formatAccel("⌘C"))})">${I.copyCode}</span>
+              <span class="tab-actions-sep"></span>
+            ` : "")}
+            ${cur && cur.path && cur.path.endsWith(".md") ? `<span class="icon-btn" data-cmd="markdown.showPreview" title="Open Preview (${esc(formatAccel("⇧⌘V"))})">${I.eye}</span>` : ""}
+            <span class="icon-btn" data-cmd="workbench.action.splitEditor" title="Split Editor Right (${esc(formatAccel("⌘\\"))})">${I.split}</span>
             <span class="icon-btn" data-ed-more="${gIdx}" title="More Actions...">${I.ellipsis}</span>
           </div>
         </div>
@@ -3841,14 +4271,62 @@
     if (S.activePanelTab === "problems") {
       const diags = allDiagnosticsList();
       mount.innerHTML = `<div style="flex:1;overflow-y:auto;padding:6px 16px;font-size:12.5px">
-        ${diags.length ? diags.map(d => `
-          <div class="tree-row" data-searchjump="${esc(d.file)}:${d.line}:${d.col || 1}">
-            ${d.severity === "warning" ? I.warningColor : I.errorColor}
-            <span>${esc(d.message)}</span>
-            <span style="opacity:0.6;font-family:var(--vscode-mono)">${esc(d.file)} [${d.line}, ${d.col || 1}]</span>
+        ${diags.length ? `
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:2px 4px 6px;border-bottom:1px solid var(--sideBar-border);margin-bottom:4px">
+            <span style="opacity:0.7;font-size:11.5px">${diags.length} problem${diags.length === 1 ? "" : "s"} in workspace</span>
+            <button class="prob-fix-btn" id="btn-fix-all-problems" title="Ask active coding agent to fix all listed problems">${I.sparkle} Fix All with Agent</button>
           </div>
-        `).join("") : `<div style="padding:8px 4px;opacity:0.65">No problems have been detected in the workspace.</div>`}
+          ${diags.map((d, idx) => `
+            <div class="tree-row" data-searchjump="${esc(d.file)}:${d.line}:${d.col || 1}" style="gap:8px">
+              ${d.severity === "warning" ? I.warningColor : I.errorColor}
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.message)}</span>
+              <span style="opacity:0.6;font-family:var(--vscode-mono);font-size:11.5px">${esc(d.file)} [${d.line}, ${d.col || 1}]</span>
+              <button class="prob-fix-btn" data-fix-problem="${idx}" title="Fix this problem with Agent">${I.lightbulb} Fix</button>
+            </div>
+          `).join("")}
+        ` : `<div style="padding:8px 4px;opacity:0.65">No problems have been detected in the workspace.</div>`}
       </div>`;
+      mount.querySelectorAll("[data-searchjump]").forEach(el => {
+        el.onclick = () => {
+          const [f, l, c] = el.dataset.searchjump.split(":");
+          openFile(f, { line: Number(l) || 1, col: Number(c) || 1 });
+        };
+      });
+      mount.querySelectorAll("[data-fix-problem]").forEach(btn => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const d = diags[Number(btn.dataset.fixProblem)];
+          if (!d) return;
+          await openFile(d.file, { line: d.line || 1, col: d.col || 1 });
+          const provs = getQuickChatAgentList();
+          const pref = provs[0] ? provs[0].id : "copilot";
+          await dispatchAgentQuickChat(pref, `Fix problem on line ${d.line}: ${d.message}`, {
+            file: d.file,
+            startLine: d.line || 1,
+            endLine: d.line || 1,
+            startCol: d.col || 1,
+            endCol: d.col || 1,
+            actionKind: "fix",
+            diagMessage: d.message
+          });
+        };
+      });
+      const fixAllBtn = mount.querySelector("#btn-fix-all-problems");
+      if (fixAllBtn) {
+        fixAllBtn.onclick = async (e) => {
+          e.stopPropagation();
+          const summary = diags.slice(0, 30).map(d => `${d.file}:${d.line}:${d.col || 1} [${d.severity}] ${d.message}`).join("\n");
+          const provs = getQuickChatAgentList();
+          const pref = provs[0] ? provs[0].id : "copilot";
+          await dispatchAgentQuickChat(pref, `Fix these workspace problems:\n${summary}`, {
+            file: diags[0] ? diags[0].file : "",
+            startLine: diags[0] ? diags[0].line : 1,
+            endLine: diags[0] ? diags[0].line : 1,
+            actionKind: "fix",
+            diagMessage: summary
+          });
+        };
+      }
       return;
     }
     if (S.activePanelTab === "output") {
@@ -4013,6 +4491,48 @@
     });
   }
 
+  function getGitChangesCount() {
+    return (S.git.staged ? S.git.staged.length : 0) + (S.git.unstaged ? S.git.unstaged.length : 0) + (S.git.untracked ? S.git.untracked.length : 0);
+  }
+
+  function renderActivityBarInnerHtml(gitChangesCount = getGitChangesCount()) {
+    const contribActs = visibleContributedActivities();
+    const hasCopilotInstalled = S.extensions.some(e => e.id === "GitHub.copilot-chat");
+
+    const rawActItems = [];
+    if (isActivityShown("explorer")) rawActItems.push({ act: "explorer", title: "Explorer (⇧⌘E)", icon: I.files, badge: 0 });
+    if (isActivityShown("search")) rawActItems.push({ act: "search", title: "Search (⇧⌘F)", icon: I.search, badge: 0 });
+    if (isActivityShown("scm")) rawActItems.push({ act: "scm", title: "Source Control (⌃⇧G)", icon: I.scm, badge: gitChangesCount });
+    if (isActivityShown("debug")) rawActItems.push({ act: "debug", title: "Run and Debug (⇧⌘D)", icon: I.debug, badge: 0 });
+    if (isActivityShown("extensions")) rawActItems.push({ act: "extensions", title: "Extensions (⇧⌘X)", icon: I.extensions, badge: 0 });
+    if (hasCopilotInstalled && isActivityShown("copilot-chat", true)) {
+      rawActItems.push({ act: "copilot-chat", title: "Chat (⌃⌘I)", icon: I.chatSparkle24, badge: 0 });
+    }
+    for (const vc of contribActs) {
+      rawActItems.push({
+        act: "extvc:" + vc.id,
+        title: `${vc.title} (${vc.extDisplayName})`,
+        icon: I.activityIconSvg(vc, 24),
+        badge: 0
+      });
+    }
+    const actItems = sortByOrderList(rawActItems, it => it.act, S.activityOrder);
+    return `
+      <div class="ab-top">
+        ${actItems.map(it => `
+          <div class="ab-item ${S.sidebarVisible && S.activeActivity === it.act ? "active" : ""}" data-act="${esc(it.act)}" title="${esc(it.title)}">
+            ${it.icon}
+            ${it.badge > 0 ? `<span class="ab-badge">${it.badge}</span>` : ""}
+          </div>
+        `).join("")}
+      </div>
+      <div class="ab-bottom">
+        <div class="ab-item" id="btn-accounts-menu" title="Accounts">${I.account}</div>
+        <div class="ab-item" id="btn-gear-menu" title="Manage">${I.settings}</div>
+      </div>
+    `;
+  }
+
   function renderAuxBarInnerHtml() {
     const secContainers = S.secondaryContainers || [];
     const isCopilot = !S.auxMode || S.auxMode === "copilot";
@@ -4135,6 +4655,119 @@
     }
     return providers;
   }
+
+  function getQuickChatAgentList() {
+    const raw = getCodingAgentProviders();
+    const decorated = raw.map(p => {
+      if (p.id === "antigravity") {
+        const live = isRealExtWebviewInstalled("google.google-antigravity");
+        return Object.assign({}, p, { extId: live ? "google.google-antigravity" : "", hasLiveExt: live, rank: live ? 0 : 3 });
+      }
+      if (p.id === "copilot") return Object.assign({}, p, { hasLiveExt: false, rank: 1 });
+      if (p.vc && p.vc.extId) return Object.assign({}, p, { extId: p.vc.extId, hasLiveExt: true, rank: 0 });
+      return Object.assign({}, p, { hasLiveExt: false, rank: 4 });
+    });
+    return decorated.sort((a, b) => a.rank - b.rank);
+  }
+
+  function resolveAbsFilePath(relOrAbs) {
+    if (!relOrAbs) return "";
+    if (relOrAbs.startsWith("/")) return relOrAbs;
+    return S.workspace ? `${S.workspace}/${relOrAbs}` : relOrAbs;
+  }
+
+  async function dispatchAgentQuickChat(providerId, promptText, ctx = {}) {
+    const prompt = String(promptText || "").trim();
+    const absPath = resolveAbsFilePath(ctx.fullPath || ctx.file || "");
+    const fileUri = absPath ? `file://${absPath}` : "";
+    const startLine = Number(ctx.startLine || 1);
+    const endLine = Number(ctx.endLine || startLine);
+
+    if (providerId === "antigravity" && isRealExtWebviewInstalled("google.google-antigravity")) {
+      focusExtensionContainerById("google.google-antigravity", !!ctx.inlineOnly);
+      await ensureExtWebviewReady("google.google-antigravity", "antigravity.panel");
+      if (ctx.file && window.LCodeEditor && window.LCodeEditor.syncSelection) {
+        await window.LCodeEditor.syncSelection(S.activeGroupIdx);
+      }
+      if (ctx.actionKind === "fix" && ctx.diagMessage && fileUri) {
+        await rpc("command.exec", {
+          command: "antigravity.explainAndFixProblem",
+          extId: "google.google-antigravity",
+          args: [ctx.diagMessage, { absoluteUri: fileUri, startLine: Math.max(0, startLine - 1), endLine: Math.max(0, endLine - 1) }]
+        }).catch(() => {});
+        await rpc("command.exec", { command: "antigravity.triggerSend", extId: "google.google-antigravity", args: [] }).catch(() => {});
+      } else {
+        const args = [];
+        if (prompt) args.push(prompt);
+        if (fileUri) {
+          args.push(ctx.startLine ? { type: "file", uri: fileUri, range: { startLineNumber: startLine, endLineNumber: endLine } } : { type: "file", uri: fileUri });
+        }
+        await rpc("command.exec", { command: "antigravity.addContext", extId: "google.google-antigravity", args }).catch(() => {});
+        if (prompt) {
+          await rpc("command.exec", { command: "antigravity.triggerSend", extId: "google.google-antigravity", args: [] }).catch(() => {});
+        }
+      }
+      return { ok: true, mode: "extension", agentName: "Google Antigravity" };
+    }
+
+    if (String(providerId || "").startsWith("vc:")) {
+      const vc = (S.activityContainers || []).concat(S.secondaryContainers || []).find(x => ("vc:" + x.id) === providerId);
+      if (vc) {
+        focusExtensionContainerById(vc.extId, !!ctx.inlineOnly);
+        const wv = (vc.views || []).find(v => v.viewType === "webview");
+        if (wv) await ensureExtWebviewReady(vc.extId, wv.id);
+        if (ctx.file && window.LCodeEditor && window.LCodeEditor.syncSelection) {
+          await window.LCodeEditor.syncSelection(S.activeGroupIdx);
+        }
+        const lowExt = String(vc.extId || "").toLowerCase();
+        if (lowExt === "anthropic.claude-code") {
+          if (ctx.actionKind === "fix" && ctx.file && window.LCodeEditor && window.LCodeEditor.applyExtensionQuickFix) {
+            const applied = await window.LCodeEditor.applyExtensionQuickFix(S.activeGroupIdx, "claude");
+            if (applied) return { ok: true, mode: "extension", agentName: vc.title || "Claude Code" };
+          }
+          if (ctx.hasSelection) {
+            await rpc("command.exec", { command: "claude-vscode.insertAtMention", extId: vc.extId, args: ["fromEditor"] }).catch(() => {});
+          } else if (fileUri) {
+            await rpc("command.exec", { command: "claude-vscode.addToChat", extId: vc.extId, args: [fileUri] }).catch(() => {});
+          }
+        }
+        if (prompt) {
+          const fullMsg = ctx.file ? `${prompt}\n(${ctx.file}:${startLine}-${endLine})` : prompt;
+          await rpc("clipboard.set", { text: fullMsg }).catch(() => {});
+          notify(`Opened ${vc.title || vc.extDisplayName} with file context (prompt copied to clipboard)`);
+        }
+        return { ok: true, mode: "extension", agentName: vc.title || vc.extDisplayName };
+      }
+    }
+
+    const snippetBlock = ctx.selectedText ? `\n\`\`\`\n${ctx.selectedText}\n\`\`\`` : "";
+    const locTag = ctx.file ? ` (${ctx.file}:${startLine}${endLine > startLine ? "-" + endLine : ""})` : "";
+    const fullPrompt = `${prompt}${locTag}${snippetBlock}`;
+
+    if (providerId === "copilot" || !providerId) {
+      if (!ctx.inlineOnly) {
+        S.auxVisible = true;
+        S.auxMode = "copilot";
+        renderWorkbench();
+      }
+      const streamId = submitCopilotPrompt(fullPrompt);
+      return { ok: true, mode: "stream", streamId, agentName: "GitHub Copilot" };
+    }
+
+    const provMap = {
+      "antigravity": ["antigravity-sidebar", "Antigravity"],
+      "builtin:claude": ["builtin-claude", "Claude Code"],
+      "builtin:kimi": ["builtin-kimi", "Kimi Code"],
+      "builtin:ollama": ["builtin-ollama", "Ollama Agent"]
+    };
+    const [chatKey, agentName] = provMap[providerId] || [providerId, "Agent"];
+    const streamId = handleAgentPrompt(chatKey, agentName, fullPrompt);
+    return { ok: true, mode: "stream", streamId, agentName };
+  }
+
+  window.lcodeGetAgentProviders = getQuickChatAgentList;
+  window.lcodeDispatchQuickChat = dispatchAgentQuickChat;
+  window.lcodeRenderOverlays = renderOverlays;
 
   function renderAgentsSessionRowsHtml() {
     ensureCopilotSessionsLoaded();
@@ -4565,48 +5198,11 @@
       return;
     }
 
-    const contribActs = visibleContributedActivities();
-    const hasCopilotInstalled = S.extensions.some(e => e.id === "GitHub.copilot-chat");
-
-    const rawActItems = [];
-    if (isActivityShown("explorer")) rawActItems.push({ act: "explorer", title: "Explorer (⇧⌘E)", icon: I.files, badge: 0 });
-    if (isActivityShown("search")) rawActItems.push({ act: "search", title: "Search (⇧⌘F)", icon: I.search, badge: 0 });
-    if (isActivityShown("scm")) rawActItems.push({ act: "scm", title: "Source Control (⌃⇧G)", icon: I.scm, badge: gitChangesCount });
-    if (isActivityShown("debug")) rawActItems.push({ act: "debug", title: "Run and Debug (⇧⌘D)", icon: I.debug, badge: 0 });
-    if (isActivityShown("extensions")) rawActItems.push({ act: "extensions", title: "Extensions (⇧⌘X)", icon: I.extensions, badge: 0 });
-    if (hasCopilotInstalled && isActivityShown("copilot-chat", true)) {
-      rawActItems.push({ act: "copilot-chat", title: "Chat (⌃⌘I)", icon: I.chatSparkle24, badge: 0 });
-    }
-    for (const vc of contribActs) {
-      rawActItems.push({
-        act: "extvc:" + vc.id,
-        title: `${vc.title} (${vc.extDisplayName})`,
-        icon: I.activityIconSvg(vc, 24),
-        badge: 0
-      });
-    }
-    const actItems = sortByOrderList(rawActItems, it => it.act, S.activityOrder);
-
     root.innerHTML = `
       <div class="wb-shell">
         ${S.zenMode ? "" : renderTitleBar()}
         <div class="wb-body">
-          ${S.activityBarVisible ? `
-            <div class="wb-activitybar" id="wb-activitybar">
-              <div class="ab-top">
-                ${actItems.map(it => `
-                  <div class="ab-item ${S.sidebarVisible && S.activeActivity === it.act ? "active" : ""}" data-act="${esc(it.act)}" title="${esc(it.title)}">
-                    ${it.icon}
-                    ${it.badge > 0 ? `<span class="ab-badge">${it.badge}</span>` : ""}
-                  </div>
-                `).join("")}
-              </div>
-              <div class="ab-bottom">
-                <div class="ab-item" id="btn-accounts-menu" title="Accounts">${I.account}</div>
-                <div class="ab-item" id="btn-gear-menu" title="Manage">${I.settings}</div>
-              </div>
-            </div>
-          ` : ""}
+          ${S.activityBarVisible ? `<div class="wb-activitybar" id="wb-activitybar">${renderActivityBarInnerHtml(gitChangesCount)}</div>` : ""}
           ${S.sidebarVisible ? `
             <div class="wb-sidebar" id="wb-sidebar" style="width:${S.sidebarWidth}px">${renderSidebarInner()}</div>
             <div class="sash-v" id="sidebar-sash" title="Drag to resize Primary Side Bar (double-click to reset)"></div>
@@ -4688,6 +5284,7 @@
       cursor: cur,
       selections: [{ aLine: cur.line, aCol: cur.col, hLine: cur.line, hCol: cur.col }],
       scrollTop: Number(meta.scrollTop) || 0,
+      scrollLeft: Number(meta.scrollLeft) || 0,
       undoStack: [],
       redoStack: [],
       gitGutter: { added: [], modified: [], deleted: [] }
@@ -4727,6 +5324,10 @@
     const ov = ensureBodyOverlayRoot();
     const legacy = document.getElementById("wb-overlays");
     if (legacy) legacy.innerHTML = "";
+    if (S.ctxMenu && S.openMenuIdx >= 0) {
+      S.openMenuIdx = -1;
+      document.querySelectorAll(".menu-top.open").forEach(el => el.classList.remove("open"));
+    }
     let html = "";
 
     // Top Menubar Dropdown Portal (escapes #workbench stacking context so it always floats above all webviews!)
@@ -4786,6 +5387,7 @@
             <div style="flex:1;min-width:0">
               <div style="font-size:14px;font-weight:600;line-height:1.4">${esc(md.message)}</div>
               ${md.detail ? `<div style="font-size:12px;opacity:0.78;line-height:1.5;margin-top:8px;white-space:pre-line">${esc(md.detail)}</div>` : ""}
+              ${md.isInput ? `<input id="modal-prompt-input" class="vs-input" style="width:100%;margin-top:10px" placeholder="${esc(md.placeholder || "")}" value="${esc(md.inputValue || "")}" autocomplete="off" spellcheck="false" />` : ""}
             </div>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
@@ -4856,6 +5458,21 @@
 
   let activeCtxActions = [];
   let dismissedAnchorOnMouseDown = "";
+  let lastPointerDismissTs = 0;
+  let dismissedAnchorTimer = 0;
+  function setDismissedAnchor(anchorId) {
+    dismissedAnchorOnMouseDown = anchorId || "";
+    if (dismissedAnchorTimer) {
+      clearTimeout(dismissedAnchorTimer);
+      dismissedAnchorTimer = 0;
+    }
+    if (anchorId) {
+      dismissedAnchorTimer = setTimeout(() => {
+        dismissedAnchorOnMouseDown = "";
+        dismissedAnchorTimer = 0;
+      }, 450);
+    }
+  }
 
   function renderCtxMenuItemsHtml(items) {
     const chkSvg = I.check.replace('width="16" height="16"', 'width="13" height="13"');
@@ -4871,9 +5488,10 @@
         rawLabel = rawLabel.slice(3);
       }
       const disCls = it.enabled === false ? " disabled" : "";
+      const leadSvg = checked ? chkSvg : menuIconSvg(it);
       if (Array.isArray(it.submenu)) {
         return `<div class="menu-item has-submenu${disCls}">
-          <span class="menu-item-left"><span class="menu-check">${checked ? chkSvg : ""}</span><span>${esc(rawLabel)}</span></span>
+          <span class="menu-item-left"><span class="menu-check">${leadSvg}</span><span>${esc(rawLabel)}</span></span>
           <span class="accel">${I.chevronRight}</span>
           <div class="submenu-panel">${renderCtxMenuItemsHtml(it.submenu)}</div>
         </div>`;
@@ -4881,15 +5499,15 @@
       const actIdx = activeCtxActions.length;
       activeCtxActions.push(it.action || null);
       return `<div class="menu-item${disCls}" data-ctxidx="${actIdx}">
-        <span class="menu-item-left"><span class="menu-check">${checked ? chkSvg : ""}</span><span>${esc(rawLabel)}</span></span>
-        <span class="accel">${esc(it.accel || "")}</span>
+        <span class="menu-item-left"><span class="menu-check">${leadSvg}</span><span>${esc(rawLabel)}</span></span>
+        <span class="accel">${esc(formatAccel(it.accel || ""))}</span>
       </div>`;
     }).join("");
   }
 
-  function toggleAnchorMenu(anchorId, x, y, items) {
+  function toggleAnchorMenu(anchorId, x, y, items, anchorEl) {
     if (dismissedAnchorOnMouseDown === anchorId) {
-      dismissedAnchorOnMouseDown = "";
+      setDismissedAnchor("");
       return;
     }
     if (S.ctxMenu && S.ctxMenu.anchor === anchorId) {
@@ -4897,7 +5515,9 @@
       renderOverlays();
       return;
     }
-    S.ctxMenu = { anchor: anchorId, x, y, items };
+    S.openMenuIdx = -1;
+    document.querySelectorAll(".menu-top.open").forEach(el => el.classList.remove("open"));
+    S.ctxMenu = { anchor: anchorId, anchorEl: anchorEl || null, x, y, items };
     renderOverlays();
   }
 
@@ -4942,29 +5562,24 @@
           const k = el.dataset.setgear;
           const r = el.getBoundingClientRect();
           const defVal = SETTINGS_DEFAULT_VALUES[k];
-          S.ctxMenu = {
-            x: Math.round(r.right + 4),
-            y: Math.round(r.top),
-            items: [
-              {
-                label: "Reset Setting",
-                enabled: defVal !== undefined && JSON.stringify(S.settings[k]) !== JSON.stringify(defVal),
-                action: async () => {
-                  if (defVal !== undefined) {
-                    S.settings[k] = defVal;
-                    applySettings(S.settings);
-                    await rpc("settings.update", { key: k, value: defVal });
-                    if (S.settingsModalOpen) renderOverlays();
-                    else renderCenterEditorsOnly();
-                  }
+          toggleAnchorMenu(`setgear:${k}`, Math.round(r.right + 4), Math.round(r.top), [
+            {
+              label: "Reset Setting",
+              enabled: defVal !== undefined && JSON.stringify(S.settings[k]) !== JSON.stringify(defVal),
+              action: async () => {
+                if (defVal !== undefined) {
+                  S.settings[k] = defVal;
+                  applySettings(S.settings);
+                  await rpc("settings.update", { key: k, value: defVal });
+                  if (S.settingsModalOpen) renderOverlays();
+                  else renderCenterEditorsOnly();
                 }
-              },
-              { separator: true },
-              { label: "Copy Setting ID", action: () => { rpc("clipboard.set", { text: k }); notify(`Copied '${k}'`); } },
-              { label: "Copy Setting as JSON", action: () => { rpc("clipboard.set", { text: `"${k}": ${JSON.stringify(S.settings[k])}` }); notify(`Copied '${k}' as JSON`); } }
-            ]
-          };
-          renderOverlays();
+              }
+            },
+            { separator: true },
+            { label: "Copy Setting ID", action: () => { rpc("clipboard.set", { text: k }); notify(`Copied '${k}'`); } },
+            { label: "Copy Setting as JSON", action: () => { rpc("clipboard.set", { text: `"${k}": ${JSON.stringify(S.settings[k])}` }); notify(`Copied '${k}' as JSON`); } }
+          ], el);
         };
       });
     };
@@ -5078,6 +5693,10 @@
       }
     }
 
+    document.querySelectorAll("#wb-body-overlays .menu-dropdown .menu-item, #wb-body-overlays .ctx-menu .menu-item").forEach(mi => {
+      mi.addEventListener("mousedown", (e) => e.preventDefault());
+    });
+
     document.querySelectorAll(".menu-dropdown .menu-item.has-submenu, .ctx-menu .menu-item.has-submenu").forEach(mi => {
       mi.onmouseenter = () => {
         const panel = mi.querySelector(":scope > .submenu-panel");
@@ -5178,23 +5797,34 @@
 
     const mBack = document.getElementById("modal-backdrop");
     const mCancel = document.getElementById("btn-modal-cancel");
+    const mPromptInp = document.getElementById("modal-prompt-input");
     const dismissModal = () => {
       const md = S.modalDialog;
       S.modalDialog = null;
       renderOverlays();
+      if (md && md.onResolve) md.onResolve(null);
       if (md && md.reqId) rpc("ext.uiResponse", { reqId: md.reqId, value: null }).catch(() => {});
+    };
+    const submitModalAction = (aIdx) => {
+      const md = S.modalDialog;
+      const inputVal = mPromptInp ? mPromptInp.value : undefined;
+      S.modalDialog = null;
+      renderOverlays();
+      if (md && md.onResolve) md.onResolve(md.isInput ? inputVal : (aIdx === 0));
+      if (md && md.reqId) rpc("ext.uiResponse", { reqId: md.reqId, value: aIdx }).catch(() => {});
     };
     if (mBack) mBack.onclick = dismissModal;
     if (mCancel) mCancel.onclick = dismissModal;
     document.querySelectorAll("[data-modalact]").forEach(el => {
-      el.onclick = () => {
-        const aIdx = Number(el.dataset.modalact);
-        const md = S.modalDialog;
-        S.modalDialog = null;
-        renderOverlays();
-        if (md && md.reqId) rpc("ext.uiResponse", { reqId: md.reqId, value: aIdx }).catch(() => {});
-      };
+      el.onclick = () => submitModalAction(Number(el.dataset.modalact));
     });
+    if (mPromptInp) {
+      mPromptInp.onkeydown = (e) => {
+        if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); submitModalAction(0); }
+        else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismissModal(); }
+      };
+      setTimeout(() => { mPromptInp.focus(); mPromptInp.select(); }, 10);
+    }
 
     document.querySelectorAll("[data-toastact]").forEach(el => {
       el.onclick = () => {
@@ -5258,15 +5888,11 @@
       moreExp.onclick = (e) => {
         e.stopPropagation();
         const r = moreExp.getBoundingClientRect();
-        S.ctxMenu = {
-          x: r.left, y: r.bottom + 4,
-          items: [
-            { label: `${S.showOpenEditors ? "✓ " : ""}Open Editors`, action: () => { S.showOpenEditors = !S.showOpenEditors; renderSidebar(); } },
-            { label: `${S.outlineExpanded ? "✓ " : ""}Outline`, action: () => { S.outlineExpanded = !S.outlineExpanded; renderSidebar(); } },
-            { label: `${S.timelineExpanded ? "✓ " : ""}Timeline`, action: () => { S.timelineExpanded = !S.timelineExpanded; renderSidebar(); } }
-          ]
-        };
-        renderOverlays();
+        toggleAnchorMenu("btn-explorer-more", r.left, r.bottom + 4, [
+          { label: `${S.showOpenEditors ? "✓ " : ""}Open Editors`, action: () => { S.showOpenEditors = !S.showOpenEditors; renderSidebar(); } },
+          { label: `${S.outlineExpanded ? "✓ " : ""}Outline`, action: () => { S.outlineExpanded = !S.outlineExpanded; renderSidebar(); } },
+          { label: `${S.timelineExpanded ? "✓ " : ""}Timeline`, action: () => { S.timelineExpanded = !S.timelineExpanded; renderSidebar(); } }
+        ]);
       };
     }
 
@@ -5379,8 +6005,8 @@
             ...(S.compareSelectedPath && S.compareSelectedPath !== p ? [{ label: `Compare with '${S.compareSelectedPath.split("/").pop()}'`, action: () => openCompareFiles(S.compareSelectedPath, p) }] : []),
             { separator: true },
             { label: "Copy Relative Path", action: () => rpc("clipboard.set", { text: p }) },
-            { label: "Rename...", action: async () => { const to = prompt("Rename to:", p); if (to && to !== p) { await rpc("fs.rename", { from: p, to }); refreshExplorerAndGit(); } } },
-            { label: "Delete", action: async () => { if (confirm(`Delete '${p}'?`)) { await rpc("fs.delete", { path: p }); refreshExplorerAndGit(); } } }
+            { label: "Rename...", action: async () => { const to = await openInputModal("Rename file or folder:", p, "", "Rename"); if (to && to.trim() && to.trim() !== p) { await rpc("fs.rename", { from: p, to: to.trim() }); refreshExplorerAndGit(); } } },
+            { label: "Delete", action: async () => { if (await openConfirmModal(`Delete '${p}'?`, "This will permanently remove it from disk.", "Delete")) { await rpc("fs.delete", { path: p }); refreshExplorerAndGit(); } } }
           ]
         };
         renderOverlays();
@@ -5537,7 +6163,26 @@
     if (!eg) return;
 
     eg.querySelectorAll("[data-cmd]").forEach(el => {
-      el.onclick = (e) => { e.stopPropagation(); execCommand(el.dataset.cmd); };
+      el.onmousedown = (e) => {
+        if (el.closest(".tab-actions-bar")) e.preventDefault();
+      };
+      el.onclick = (e) => {
+        e.stopPropagation();
+        const grpEl = el.closest(".editor-group[data-gidx]");
+        if (grpEl) S.activeGroupIdx = Number(grpEl.dataset.gidx);
+        execCommand(el.dataset.cmd);
+      };
+    });
+    eg.querySelectorAll("[data-diff-nav]").forEach(el => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        const gIdx = Number(el.dataset.gidx);
+        const delta = el.dataset.diffNav === "prev" ? -1 : 1;
+        S.activeGroupIdx = gIdx;
+        if (window.LCodeEditor && window.LCodeEditor.diffStep) {
+          window.LCodeEditor.diffStep(gIdx, delta);
+        }
+      };
     });
     eg.querySelectorAll("[data-openfile]").forEach(el => {
       el.onclick = () => openFile(el.dataset.openfile);
@@ -5632,22 +6277,17 @@
         const gIdx = Number(el.dataset.edMore);
         const grp = S.groups[gIdx] || activeGroup();
         const r = el.getBoundingClientRect();
-        S.ctxMenu = {
-          x: Math.max(8, Math.round(r.right - 220)),
-          y: Math.round(r.bottom + 4),
-          items: [
-            { label: "Close All", accel: "⌘K ⌘W", action: () => grp.tabs.map(t => t.id).forEach(id => closeTab(gIdx, id)) },
-            { label: "Close Saved", accel: "⌘K U", action: () => grp.tabs.filter(t => !t.dirty).map(t => t.id).forEach(id => closeTab(gIdx, id)) },
-            { separator: true },
-            { label: "Split Editor Right", accel: "⌘\\", action: () => execCommand("workbench.action.splitEditor") },
-            ...(S.groups.length > 1 ? [{ label: "Join All Editor Groups", action: () => execCommand("workbench.action.joinTwoGroups") }] : []),
-            { separator: true },
-            { label: `${S.settings["breadcrumbs.enabled"] !== false ? "✓ " : "   "}Show Breadcrumbs`, action: () => updateSetting("breadcrumbs.enabled", S.settings["breadcrumbs.enabled"] === false) },
-            { label: `${S.settings["editor.minimap.enabled"] !== false ? "✓ " : "   "}Show Minimap`, action: () => updateSetting("editor.minimap.enabled", S.settings["editor.minimap.enabled"] === false) },
-            { label: `${S.settings["editor.wordWrap"] === "on" ? "✓ " : "   "}Toggle Word Wrap`, accel: "⌥Z", action: () => execCommand("editor.action.toggleWordWrap") }
-          ]
-        };
-        renderOverlays();
+        toggleAnchorMenu(`ed-more-${gIdx}`, Math.max(8, Math.round(r.right - 220)), Math.round(r.bottom + 4), [
+          { label: "Close All", accel: "⌘K ⌘W", action: () => grp.tabs.map(t => t.id).forEach(id => closeTab(gIdx, id)) },
+          { label: "Close Saved", accel: "⌘K U", action: () => grp.tabs.filter(t => !t.dirty).map(t => t.id).forEach(id => closeTab(gIdx, id)) },
+          { separator: true },
+          { label: "Split Editor Right", accel: "⌘\\", action: () => execCommand("workbench.action.splitEditor") },
+          ...(S.groups.length > 1 ? [{ label: "Join All Editor Groups", action: () => execCommand("workbench.action.joinTwoGroups") }] : []),
+          { separator: true },
+          { label: `${S.settings["breadcrumbs.enabled"] !== false ? "✓ " : "   "}Show Breadcrumbs`, action: () => updateSetting("breadcrumbs.enabled", S.settings["breadcrumbs.enabled"] === false) },
+          { label: `${S.settings["editor.minimap.enabled"] !== false ? "✓ " : "   "}Show Minimap`, action: () => updateSetting("editor.minimap.enabled", S.settings["editor.minimap.enabled"] === false) },
+          { label: `${S.settings["editor.wordWrap"] === "on" ? "✓ " : "   "}Toggle Word Wrap`, accel: "⌥Z", action: () => execCommand("editor.action.toggleWordWrap") }
+        ], el);
       };
     });
 
@@ -5866,6 +6506,7 @@
         const target = el.dataset.copPop;
         S.copilot.popover = S.copilot.popover === target ? "" : target;
         rerenderFn();
+        syncLiveWebviewBounds();
       };
     });
 
@@ -5875,6 +6516,7 @@
         S.aiUi.copMode = el.dataset.copPickMode;
         S.copilot.popover = "";
         rerenderFn();
+        syncLiveWebviewBounds();
       };
     });
 
@@ -5884,6 +6526,7 @@
         S.aiUi.copModel = el.dataset.copPickModel;
         S.copilot.popover = "";
         rerenderFn();
+        syncLiveWebviewBounds();
       };
     });
 
@@ -5903,6 +6546,7 @@
         S.copilot.draft = S.copilot.draft.replace(/(^|\s)([/@#][A-Za-z0-9_./-]*)$/, `$1${picked} `);
         S.copilot.popover = "";
         rerenderFn();
+        syncLiveWebviewBounds();
         const nta = container.querySelector("[data-cop-textarea]");
         if (nta) { nta.focus(); nta.setSelectionRange(nta.value.length, nta.value.length); }
       };
@@ -6224,238 +6868,7 @@
     });
   }
 
-  function bindWorkbenchEvents() {
-    bindSidebarEvents();
-    bindEditorGroupEvents();
-
-    const cc = document.getElementById("cc-trigger");
-    if (cc) cc.onclick = () => openQuickOpenFile();
-
-    const lubeLogoBtn = document.getElementById("menubar-lube-logo");
-    if (lubeLogoBtn) {
-      lubeLogoBtn.onclick = (e) => {
-        e.stopPropagation();
-        S.openMenuIdx = S.openMenuIdx === 0 ? -1 : 0;
-        renderWorkbench();
-      };
-    }
-
-    const ccChatToggle = document.getElementById("cc-chat-toggle");
-    if (ccChatToggle) {
-      ccChatToggle.onclick = (e) => {
-        e.stopPropagation();
-        execCommand("github.copilot.toggleChat");
-      };
-    }
-
-    const ccChatMenu = document.getElementById("cc-chat-menu");
-    if (ccChatMenu) {
-      ccChatMenu.onclick = (e) => {
-        e.stopPropagation();
-        const r = ccChatMenu.getBoundingClientRect();
-        toggleAnchorMenu("cc-chat-menu", Math.max(8, Math.round(r.right - 224)), Math.round(r.bottom + 4), [
-          { label: "Open Chat", accel: "⌃⌘I", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); } },
-          { label: "New Chat", accel: "⌘N", action: () => { S.auxMode = "copilot"; S.auxVisible = true; startNewCopilotSession(); renderWorkbench(); } },
-          { label: "Show Chats...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); openCopilotHistoryPicker(); } },
-          { label: "Open in Agents", accel: "⇧⌘A", action: () => execCommand("workbench.action.openAgentsWindow") },
-          { separator: true },
-          { label: "Open Chat in Primary Side Bar", action: () => { S.activeActivity = "copilot-chat"; S.sidebarVisible = true; renderWorkbench(); } },
-          { label: "Configure Tools...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; S.copilot.popover = "tools"; renderWorkbench(); } }
-        ]);
-      };
-    }
-
-    const ccAgentHub = document.getElementById("cc-agent-hub");
-    if (ccAgentHub) {
-      ccAgentHub.onmouseenter = () => { setTimeout(syncNativeTitlebarHitRegions, 190); };
-      ccAgentHub.onmouseleave = () => { setTimeout(syncNativeTitlebarHitRegions, 190); };
-      ccAgentHub.onclick = (e) => {
-        e.stopPropagation();
-        execCommand(S.agentsWindowMode ? "workbench.action.focusEditorWindow" : "workbench.action.openAgentsWindow");
-      };
-      ccAgentHub.oncontextmenu = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const r = ccAgentHub.getBoundingClientRect();
-        const providers = getCodingAgentProviders();
-        const items = [
-          {
-            label: S.agentsWindowMode ? "Open in Editor Window" : "Open Workspace in Agents Window",
-            accel: S.agentsWindowMode ? "" : "⇧⌘A",
-            action: () => execCommand(S.agentsWindowMode ? "workbench.action.focusEditorWindow" : "workbench.action.openAgentsWindow")
-          },
-          {
-            label: `${S.agentsWindowMode ? "✓ " : "   "}Agents Workspace Mode`,
-            action: () => { S.agentsWindowMode = !S.agentsWindowMode; renderWorkbench(); }
-          },
-          { separator: true },
-          ...providers.map(pr => ({
-            label: pr.label,
-            accel: pr.id === "copilot" ? "⌃⌘I" : "",
-            action: () => {
-              if (S.agentsWindowMode) {
-                S.activeAgentProvider = pr.id;
-                renderWorkbench();
-              } else if (pr.id === "copilot") {
-                S.auxMode = "copilot";
-                S.auxVisible = true;
-                renderWorkbench();
-              } else if (pr.id === "antigravity") {
-                execCommand("antigravity.panel.focus");
-              } else if (pr.vc) {
-                const isSec = (S.secondaryContainers || []).some(s => s.id === pr.vc.id);
-                if (isSec) { S.auxMode = "secvc:" + pr.vc.id; S.auxVisible = true; }
-                else { S.activeActivity = "extvc:" + pr.vc.id; S.sidebarVisible = true; }
-                renderWorkbench();
-              } else {
-                S.activeAgentProvider = pr.id;
-                S.agentsWindowMode = true;
-                renderWorkbench();
-              }
-            }
-          }))
-        ];
-        S.ctxMenu = { x: Math.max(8, Math.round(r.left - 60)), y: Math.round(r.bottom + 4), items };
-        renderOverlays();
-      };
-    }
-
-    const custLayoutBtn = document.getElementById("btn-customize-layout");
-    if (custLayoutBtn) {
-      custLayoutBtn.onclick = (e) => {
-        e.stopPropagation();
-        const r = custLayoutBtn.getBoundingClientRect();
-        toggleAnchorMenu("btn-customize-layout", Math.max(8, Math.round(r.right - 235)), Math.round(r.bottom + 4), [
-          { label: "Primary Side Bar", checked: !!S.sidebarVisible, accel: "⌘B", action: () => execCommand("workbench.action.toggleSidebarVisibility") },
-          { label: "Secondary Side Bar", checked: !!S.auxVisible, accel: "⌥⌘B", action: () => execCommand("workbench.action.toggleAuxiliaryBar") },
-          { label: "Panel", checked: !!S.panelVisible, accel: "⌘J", action: () => execCommand("workbench.action.togglePanel") },
-          { label: "Activity Bar", checked: !!S.activityBarVisible, action: () => { S.activityBarVisible = !S.activityBarVisible; renderWorkbench(); } },
-          { label: "Status Bar", checked: !!S.statusBarVisible, action: () => { S.statusBarVisible = !S.statusBarVisible; renderWorkbench(); } },
-          { separator: true },
-          { label: "Split Editor Right", accel: "⌘\\", action: () => execCommand("workbench.action.splitEditor") },
-          { label: "Zen Mode", checked: !!S.zenMode, accel: "⌘K Z", action: () => execCommand("workbench.action.toggleZenMode") }
-        ]);
-      };
-    }
-
-    const titleBarEl = document.getElementById("wb-titlebar");
-    if (titleBarEl) {
-      titleBarEl.onmousedown = (e) => {
-        if (!IS_NATIVE_MAC_WINDOW || e.button !== 0 || tbRegionsSynced) return;
-        if (e.target.closest(".cc-nav-btn, .cc-search, .cc-agent-hub-btn, .tb-btn, .menubar, .menu-dropdown, .ctx-menu, button, input, a")) return;
-        e.preventDefault();
-        try {
-          if (e.detail === 2) window.webkit.messageHandlers.lcode.postMessage("__lcode_zoom");
-          else if (e.detail === 1) window.webkit.messageHandlers.lcode.postMessage("__lcode_drag");
-        } catch (_) {}
-      };
-      titleBarEl.oncontextmenu = (e) => {
-        if (e.target.closest(".menu-dropdown")) return;
-        e.preventDefault();
-        S.ctxMenu = {
-          x: e.clientX,
-          y: e.clientY,
-          items: [
-            { label: "Command Center", checked: S.commandCenterVisible !== false, action: () => { S.commandCenterVisible = S.commandCenterVisible === false; renderWorkbench(); } },
-            { label: "Navigation Controls", checked: S.navControlsVisible !== false, action: () => { S.navControlsVisible = S.navControlsVisible === false; renderWorkbench(); } },
-            { label: "Layout Controls", checked: S.layoutControlsVisible !== false, action: () => { S.layoutControlsVisible = S.layoutControlsVisible === false; renderWorkbench(); } }
-          ]
-        };
-        renderOverlays();
-      };
-    }
-
-    const scmMore = document.getElementById("btn-scm-more");
-    if (scmMore) {
-      scmMore.onclick = (e) => {
-        e.stopPropagation();
-        const r = scmMore.getBoundingClientRect();
-        S.ctxMenu = {
-          x: Math.round(r.left), y: Math.round(r.bottom + 4),
-          items: [
-            { label: "Refresh", action: () => refreshExplorerAndGit() },
-            { label: "Stage All Changes", action: async () => { S.git = await rpc("git.stageAll"); renderSidebar(); } },
-            { label: "Unstage All Changes", action: async () => { S.git = await rpc("git.unstageAll"); renderSidebar(); } },
-            { separator: true },
-            { label: "Commit", action: () => doGitCommit() }
-          ]
-        };
-        renderOverlays();
-      };
-    }
-
-    const dbgMore = document.getElementById("btn-debug-more");
-    if (dbgMore) {
-      dbgMore.onclick = (e) => {
-        e.stopPropagation();
-        const r = dbgMore.getBoundingClientRect();
-        S.ctxMenu = {
-          x: Math.round(r.left), y: Math.round(r.bottom + 4),
-          items: [
-            { label: "Start Debugging", accel: "F5", action: () => execCommand("workbench.action.debug.start") },
-            { label: "Stop Debugging", action: () => execCommand("workbench.action.debug.stop") },
-            { separator: true },
-            { label: `${S.dbgVarsOpen ? "✓ " : "   "}Variables`, action: () => { S.dbgVarsOpen = !S.dbgVarsOpen; renderSidebar(); } },
-            { label: `${S.dbgStackOpen ? "✓ " : "   "}Call Stack`, action: () => { S.dbgStackOpen = !S.dbgStackOpen; renderSidebar(); } },
-            { label: `${S.dbgBpsOpen ? "✓ " : "   "}Breakpoints`, action: () => { S.dbgBpsOpen = !S.dbgBpsOpen; renderSidebar(); } }
-          ]
-        };
-        renderOverlays();
-      };
-    }
-
-    const extMore = document.getElementById("btn-ext-more");
-    if (extMore) {
-      extMore.onclick = (e) => {
-        e.stopPropagation();
-        const r = extMore.getBoundingClientRect();
-        S.ctxMenu = {
-          x: Math.round(r.left), y: Math.round(r.bottom + 4),
-          items: [
-            { label: "Refresh Extensions", action: () => document.getElementById("btn-refresh-exts")?.click() },
-            { label: "Install from VSIX...", action: () => execCommand("workbench.extensions.action.installVSIX") },
-            { separator: true },
-            { label: `${S.extInstalledOpen ? "✓ " : "   "}Installed`, action: () => { S.extInstalledOpen = !S.extInstalledOpen; renderSidebar(); } },
-            { label: `${S.extMarketOpen ? "✓ " : "   "}Marketplace`, action: () => { S.extMarketOpen = !S.extMarketOpen; renderSidebar(); } }
-          ]
-        };
-        renderOverlays();
-      };
-    }
-
-    const panelMore = document.getElementById("btn-panel-more");
-    if (panelMore) {
-      panelMore.onclick = (e) => {
-        e.stopPropagation();
-        const r = panelMore.getBoundingClientRect();
-        S.ctxMenu = {
-          x: Math.max(8, Math.round(r.right - 200)), y: Math.max(8, Math.round(r.top - 170)),
-          items: [
-            { label: "New Terminal", accel: "⌃⇧`", action: () => execCommand("workbench.action.terminal.new") },
-            { label: "Split Terminal", action: () => execCommand("workbench.action.terminal.split") },
-            { label: "Clear Output", action: () => { S.outputLogs = []; renderPanelBody(); } },
-            { separator: true },
-            { label: S.panelMaximized ? "Restore Panel Size" : "Maximize Panel Size", action: () => { S.panelMaximized = !S.panelMaximized; renderWorkbench(); } },
-            { label: "Hide Panel", accel: "⌘J", action: () => execCommand("workbench.action.togglePanel") }
-          ]
-        };
-        renderOverlays();
-      };
-    }
-
-    const copBtn = document.getElementById("btn-copilot-chat");
-    if (copBtn) copBtn.onclick = () => execCommand("github.copilot.toggleChat");
-
-    const auxBar = document.getElementById("wb-auxbar");
-    if (auxBar) bindAuxBarEvents(auxBar);
-
-    document.querySelectorAll("#wb-statusbar [data-extsb-cmd]").forEach(el => {
-      el.onclick = (e) => {
-        e.stopPropagation();
-        rpc("command.exec", { command: el.dataset.extsbCmd, argToken: el.dataset.extsbArg || "" }).catch(() => {});
-      };
-    });
-
+  function bindActivityBarEvents() {
     const actBar = document.getElementById("wb-activitybar");
     if (actBar) {
       actBar.oncontextmenu = (e) => {
@@ -6488,39 +6901,11 @@
       };
     }
 
-    document.querySelectorAll(".menu-top").forEach(el => {
-      const idx = Number(el.dataset.midx);
-      const refreshWinListIfNeeded = (mIdx) => {
-        if (mIdx >= 0 && S.menus && S.menus[mIdx] && S.menus[mIdx].title === "Window") {
-          rpc("window.list").then(ws => {
-            if (Array.isArray(ws)) {
-              S.openWindows = ws;
-              if (S.openMenuIdx === mIdx) renderOverlays();
-            }
-          }).catch(() => {});
-        }
-      };
-      el.onclick = (e) => {
-        if (e.target.closest(".menu-dropdown")) return;
-        e.stopPropagation();
-        S.openMenuIdx = S.openMenuIdx === idx ? -1 : idx;
-        renderWorkbench();
-        refreshWinListIfNeeded(S.openMenuIdx);
-      };
-      el.onmouseenter = () => {
-        if (S.openMenuIdx >= 0 && S.openMenuIdx !== idx) {
-          S.openMenuIdx = idx;
-          renderWorkbench();
-          refreshWinListIfNeeded(idx);
-        }
-      };
-    });
-
-    document.querySelectorAll(".wb-titlebar [data-cmd], .wb-activitybar [data-cmd], .wb-panel [data-cmd], .wb-statusbar [data-cmd], .wb-auxbar [data-cmd]").forEach(el => {
+    document.querySelectorAll("#wb-activitybar [data-cmd]").forEach(el => {
       el.onclick = (e) => { e.stopPropagation(); execCommand(el.dataset.cmd); };
     });
 
-    document.querySelectorAll("[data-act]").forEach(el => {
+    document.querySelectorAll("#wb-activitybar [data-act]").forEach(el => {
       el.onclick = () => {
         const act = el.dataset.act;
         if (S.activeActivity === act && S.sidebarVisible) {
@@ -6683,6 +7068,261 @@
         toggleAnchorMenu("btn-gear-menu", Math.round(r.right + 4), Math.max(8, Math.round(r.bottom - 375)), gearItems);
       };
     }
+  }
+
+  function bindWorkbenchEvents() {
+    bindSidebarEvents();
+    bindEditorGroupEvents();
+
+    const cc = document.getElementById("cc-trigger");
+    if (cc) cc.onclick = () => openQuickOpenFile();
+
+    const lubeLogoBtn = document.getElementById("menubar-lube-logo");
+    if (lubeLogoBtn) {
+      lubeLogoBtn.onclick = (e) => {
+        e.stopPropagation();
+        S.ctxMenu = null;
+        if (window.LCodeEditor && window.LCodeEditor.dismissPopups) window.LCodeEditor.dismissPopups(null);
+        S.openMenuIdx = S.openMenuIdx === 0 ? -1 : 0;
+        renderWorkbench();
+      };
+    }
+
+    const ccChatToggle = document.getElementById("cc-chat-toggle");
+    if (ccChatToggle) {
+      ccChatToggle.onclick = (e) => {
+        e.stopPropagation();
+        execCommand("github.copilot.toggleChat");
+      };
+    }
+
+    const ccChatMenu = document.getElementById("cc-chat-menu");
+    if (ccChatMenu) {
+      ccChatMenu.onclick = (e) => {
+        e.stopPropagation();
+        const r = ccChatMenu.getBoundingClientRect();
+        toggleAnchorMenu("cc-chat-menu", Math.max(8, Math.round(r.right - 224)), Math.round(r.bottom + 4), [
+          { label: "Open Chat", accel: "⌃⌘I", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); } },
+          { label: "New Chat", accel: "⌘N", action: () => { S.auxMode = "copilot"; S.auxVisible = true; startNewCopilotSession(); renderWorkbench(); } },
+          { label: "Show Chats...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; renderWorkbench(); openCopilotHistoryPicker(); } },
+          { label: "Open in Agents", accel: "⇧⌘A", action: () => execCommand("workbench.action.openAgentsWindow") },
+          { separator: true },
+          { label: "Open Chat in Primary Side Bar", action: () => { S.activeActivity = "copilot-chat"; S.sidebarVisible = true; renderWorkbench(); } },
+          { label: "Configure Tools...", action: () => { S.auxMode = "copilot"; S.auxVisible = true; S.copilot.popover = "tools"; renderWorkbench(); } }
+        ]);
+      };
+    }
+
+    const ccAgentHub = document.getElementById("cc-agent-hub");
+    if (ccAgentHub) {
+      ccAgentHub.onmouseenter = () => { setTimeout(syncNativeTitlebarHitRegions, 190); };
+      ccAgentHub.onmouseleave = () => { setTimeout(syncNativeTitlebarHitRegions, 190); };
+      ccAgentHub.onclick = (e) => {
+        e.stopPropagation();
+        execCommand(S.agentsWindowMode ? "workbench.action.focusEditorWindow" : "workbench.action.openAgentsWindow");
+      };
+      ccAgentHub.oncontextmenu = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const r = ccAgentHub.getBoundingClientRect();
+        const providers = getCodingAgentProviders();
+        const items = [
+          {
+            label: S.agentsWindowMode ? "Open in Editor Window" : "Open Workspace in Agents Window",
+            accel: S.agentsWindowMode ? "" : "⇧⌘A",
+            action: () => execCommand(S.agentsWindowMode ? "workbench.action.focusEditorWindow" : "workbench.action.openAgentsWindow")
+          },
+          {
+            label: `${S.agentsWindowMode ? "✓ " : "   "}Agents Workspace Mode`,
+            action: () => { S.agentsWindowMode = !S.agentsWindowMode; renderWorkbench(); }
+          },
+          { separator: true },
+          ...providers.map(pr => ({
+            label: pr.label,
+            accel: pr.id === "copilot" ? "⌃⌘I" : "",
+            action: () => {
+              if (S.agentsWindowMode) {
+                S.activeAgentProvider = pr.id;
+                renderWorkbench();
+              } else if (pr.id === "copilot") {
+                S.auxMode = "copilot";
+                S.auxVisible = true;
+                renderWorkbench();
+              } else if (pr.id === "antigravity") {
+                execCommand("antigravity.panel.focus");
+              } else if (pr.vc) {
+                const isSec = (S.secondaryContainers || []).some(s => s.id === pr.vc.id);
+                if (isSec) { S.auxMode = "secvc:" + pr.vc.id; S.auxVisible = true; }
+                else { S.activeActivity = "extvc:" + pr.vc.id; S.sidebarVisible = true; }
+                renderWorkbench();
+              } else {
+                S.activeAgentProvider = pr.id;
+                S.agentsWindowMode = true;
+                renderWorkbench();
+              }
+            }
+          }))
+        ];
+        S.ctxMenu = { x: Math.max(8, Math.round(r.left - 60)), y: Math.round(r.bottom + 4), items };
+        renderOverlays();
+      };
+    }
+
+    const custLayoutBtn = document.getElementById("btn-customize-layout");
+    if (custLayoutBtn) {
+      custLayoutBtn.onclick = (e) => {
+        e.stopPropagation();
+        const r = custLayoutBtn.getBoundingClientRect();
+        toggleAnchorMenu("btn-customize-layout", Math.max(8, Math.round(r.right - 235)), Math.round(r.bottom + 4), [
+          { label: "Primary Side Bar", checked: !!S.sidebarVisible, accel: "⌘B", action: () => execCommand("workbench.action.toggleSidebarVisibility") },
+          { label: "Secondary Side Bar", checked: !!S.auxVisible, accel: "⌥⌘B", action: () => execCommand("workbench.action.toggleAuxiliaryBar") },
+          { label: "Panel", checked: !!S.panelVisible, accel: "⌘J", action: () => execCommand("workbench.action.togglePanel") },
+          { label: "Activity Bar", checked: !!S.activityBarVisible, action: () => { S.activityBarVisible = !S.activityBarVisible; renderWorkbench(); } },
+          { label: "Status Bar", checked: !!S.statusBarVisible, action: () => { S.statusBarVisible = !S.statusBarVisible; renderWorkbench(); } },
+          { separator: true },
+          { label: "Split Editor Right", accel: "⌘\\", action: () => execCommand("workbench.action.splitEditor") },
+          { label: "Zen Mode", checked: !!S.zenMode, accel: "⌘K Z", action: () => execCommand("workbench.action.toggleZenMode") }
+        ]);
+      };
+    }
+
+    const titleBarEl = document.getElementById("wb-titlebar");
+    if (titleBarEl) {
+      titleBarEl.onmousedown = (e) => {
+        if (!IS_NATIVE_MAC_WINDOW || e.button !== 0 || tbRegionsSynced) return;
+        if (e.target.closest(".cc-nav-btn, .cc-search, .cc-agent-hub-btn, .tb-btn, .menubar, .menu-dropdown, .ctx-menu, button, input, a")) return;
+        e.preventDefault();
+        try {
+          if (e.detail === 2) window.webkit.messageHandlers.lcode.postMessage("__lcode_zoom");
+          else if (e.detail === 1) window.webkit.messageHandlers.lcode.postMessage("__lcode_drag");
+        } catch (_) {}
+      };
+      titleBarEl.oncontextmenu = (e) => {
+        if (e.target.closest(".menu-dropdown")) return;
+        e.preventDefault();
+        S.ctxMenu = {
+          x: e.clientX,
+          y: e.clientY,
+          items: [
+            { label: "Command Center", checked: S.commandCenterVisible !== false, action: () => { S.commandCenterVisible = S.commandCenterVisible === false; renderWorkbench(); } },
+            { label: "Navigation Controls", checked: S.navControlsVisible !== false, action: () => { S.navControlsVisible = S.navControlsVisible === false; renderWorkbench(); } },
+            { label: "Layout Controls", checked: S.layoutControlsVisible !== false, action: () => { S.layoutControlsVisible = S.layoutControlsVisible === false; renderWorkbench(); } }
+          ]
+        };
+        renderOverlays();
+      };
+    }
+
+    const scmMore = document.getElementById("btn-scm-more");
+    if (scmMore) {
+      scmMore.onclick = (e) => {
+        e.stopPropagation();
+        const r = scmMore.getBoundingClientRect();
+        toggleAnchorMenu("btn-scm-more", Math.round(r.left), Math.round(r.bottom + 4), [
+          { label: "Refresh", action: () => refreshExplorerAndGit() },
+          { label: "Stage All Changes", action: async () => { S.git = await rpc("git.stageAll"); renderSidebar(); } },
+          { label: "Unstage All Changes", action: async () => { S.git = await rpc("git.unstageAll"); renderSidebar(); } },
+          { separator: true },
+          { label: "Commit", action: () => doGitCommit() }
+        ]);
+      };
+    }
+
+    const dbgMore = document.getElementById("btn-debug-more");
+    if (dbgMore) {
+      dbgMore.onclick = (e) => {
+        e.stopPropagation();
+        const r = dbgMore.getBoundingClientRect();
+        toggleAnchorMenu("btn-debug-more", Math.round(r.left), Math.round(r.bottom + 4), [
+          { label: "Start Debugging", accel: "F5", action: () => execCommand("workbench.action.debug.start") },
+          { label: "Stop Debugging", action: () => execCommand("workbench.action.debug.stop") },
+          { separator: true },
+          { label: `${S.dbgVarsOpen ? "✓ " : "   "}Variables`, action: () => { S.dbgVarsOpen = !S.dbgVarsOpen; renderSidebar(); } },
+          { label: `${S.dbgStackOpen ? "✓ " : "   "}Call Stack`, action: () => { S.dbgStackOpen = !S.dbgStackOpen; renderSidebar(); } },
+          { label: `${S.dbgBpsOpen ? "✓ " : "   "}Breakpoints`, action: () => { S.dbgBpsOpen = !S.dbgBpsOpen; renderSidebar(); } }
+        ]);
+      };
+    }
+
+    const extMore = document.getElementById("btn-ext-more");
+    if (extMore) {
+      extMore.onclick = (e) => {
+        e.stopPropagation();
+        const r = extMore.getBoundingClientRect();
+        toggleAnchorMenu("btn-ext-more", Math.round(r.left), Math.round(r.bottom + 4), [
+          { label: "Refresh Extensions", action: () => document.getElementById("btn-refresh-exts")?.click() },
+          { label: "Install from VSIX...", action: () => execCommand("workbench.extensions.action.installVSIX") },
+          { separator: true },
+          { label: `${S.extInstalledOpen ? "✓ " : "   "}Installed`, action: () => { S.extInstalledOpen = !S.extInstalledOpen; renderSidebar(); } },
+          { label: `${S.extMarketOpen ? "✓ " : "   "}Marketplace`, action: () => { S.extMarketOpen = !S.extMarketOpen; renderSidebar(); } }
+        ]);
+      };
+    }
+
+    const panelMore = document.getElementById("btn-panel-more");
+    if (panelMore) {
+      panelMore.onclick = (e) => {
+        e.stopPropagation();
+        const r = panelMore.getBoundingClientRect();
+        toggleAnchorMenu("btn-panel-more", Math.max(8, Math.round(r.right - 200)), Math.max(8, Math.round(r.top - 170)), [
+          { label: "New Terminal", accel: "⌃⇧`", action: () => execCommand("workbench.action.terminal.new") },
+          { label: "Split Terminal", action: () => execCommand("workbench.action.terminal.split") },
+          { label: "Clear Output", action: () => { S.outputLogs = []; renderPanelBody(); } },
+          { separator: true },
+          { label: S.panelMaximized ? "Restore Panel Size" : "Maximize Panel Size", action: () => { S.panelMaximized = !S.panelMaximized; renderWorkbench(); } },
+          { label: "Hide Panel", accel: "⌘J", action: () => execCommand("workbench.action.togglePanel") }
+        ]);
+      };
+    }
+
+    const copBtn = document.getElementById("btn-copilot-chat");
+    if (copBtn) copBtn.onclick = () => execCommand("github.copilot.toggleChat");
+
+    const auxBar = document.getElementById("wb-auxbar");
+    if (auxBar) bindAuxBarEvents(auxBar);
+
+    document.querySelectorAll("#wb-statusbar [data-extsb-cmd]").forEach(el => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        rpc("command.exec", { command: el.dataset.extsbCmd, argToken: el.dataset.extsbArg || "" }).catch(() => {});
+      };
+    });
+
+    document.querySelectorAll(".menu-top").forEach(el => {
+      const idx = Number(el.dataset.midx);
+      const refreshWinListIfNeeded = (mIdx) => {
+        if (mIdx >= 0 && S.menus && S.menus[mIdx] && S.menus[mIdx].title === "Window") {
+          rpc("window.list").then(ws => {
+            if (Array.isArray(ws)) {
+              S.openWindows = ws;
+              if (S.openMenuIdx === mIdx) renderOverlays();
+            }
+          }).catch(() => {});
+        }
+      };
+      el.onclick = (e) => {
+        if (e.target.closest(".menu-dropdown")) return;
+        e.stopPropagation();
+        S.ctxMenu = null;
+        if (window.LCodeEditor && window.LCodeEditor.dismissPopups) window.LCodeEditor.dismissPopups(null);
+        S.openMenuIdx = S.openMenuIdx === idx ? -1 : idx;
+        renderWorkbench();
+        refreshWinListIfNeeded(S.openMenuIdx);
+      };
+      el.onmouseenter = () => {
+        if (S.openMenuIdx >= 0 && S.openMenuIdx !== idx) {
+          S.openMenuIdx = idx;
+          renderWorkbench();
+          refreshWinListIfNeeded(idx);
+        }
+      };
+    });
+
+    document.querySelectorAll(".wb-titlebar [data-cmd], .wb-panel [data-cmd], .wb-statusbar [data-cmd], .wb-auxbar [data-cmd]").forEach(el => {
+      el.onclick = (e) => { e.stopPropagation(); execCommand(el.dataset.cmd); };
+    });
+
+    bindActivityBarEvents();
 
     document.querySelectorAll("[data-ptab]").forEach(el => {
       el.onclick = async () => {
@@ -6820,42 +7460,117 @@
   }
 
   function dismissTransientMenus(targetEl) {
-    let changed = false;
+    let changedOverlay = false;
+    let changedWorkbench = false;
     if (S.openMenuIdx >= 0 && (!targetEl || !targetEl.closest(".menu-dropdown, .menu-top, #menubar-lube-logo"))) {
       S.openMenuIdx = -1;
       document.querySelectorAll(".menu-top.open").forEach(el => el.classList.remove("open"));
-      changed = true;
+      changedOverlay = true;
     }
     if (S.ctxMenu && (!targetEl || !targetEl.closest(".ctx-menu"))) {
       if (targetEl && S.ctxMenu.anchor) {
-        const anc = document.getElementById(S.ctxMenu.anchor);
-        if (anc && anc.contains(targetEl)) dismissedAnchorOnMouseDown = S.ctxMenu.anchor;
+        const anc = S.ctxMenu.anchorEl || document.getElementById(S.ctxMenu.anchor);
+        if (anc && anc.isConnected && anc.contains(targetEl)) setDismissedAnchor(S.ctxMenu.anchor);
       }
       S.ctxMenu = null;
-      changed = true;
+      changedOverlay = true;
     }
     if (S.copilot && S.copilot.popover && (!targetEl || !targetEl.closest(".cop-floating-popover, [data-cop-pop]"))) {
       S.copilot.popover = "";
-      renderWorkbench();
-      return true;
+      changedWorkbench = true;
     }
-    if (changed) renderOverlays();
-    return changed;
+    const changedEditor = !!(window.LCodeEditor && window.LCodeEditor.dismissPopups && window.LCodeEditor.dismissPopups(targetEl));
+    if (changedWorkbench) renderWorkbench();
+    else if (changedOverlay) renderOverlays();
+    return changedWorkbench || changedOverlay || changedEditor;
   }
 
-  window.addEventListener("mousedown", (e) => {
-    dismissedAnchorOnMouseDown = "";
+  function handleGlobalOutsidePointer(e) {
+    const now = Date.now();
+    if (e.type === "pointerdown") {
+      lastPointerDismissTs = now;
+    } else if (now - lastPointerDismissTs <= 80) {
+      return;
+    }
+    setDismissedAnchor("");
     const t = e.target instanceof Element ? e.target : null;
     dismissTransientMenus(t);
-  }, true);
+  }
+  window.addEventListener("pointerdown", handleGlobalOutsidePointer, true);
+  window.addEventListener("mousedown", handleGlobalOutsidePointer, true);
+
+  window.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented) return;
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t) return;
+    const inTextField = (t.tagName === "INPUT" && /^(text|search|url|tel|password|email|number)$/i.test(t.type || "text")) ||
+      (t.tagName === "TEXTAREA" && !t.classList.contains("lce-hidden-input") && !t.classList.contains("lct-input"));
+    const inTerminal = !!t.closest(".lct-wrap");
+    const inDiff = !!t.closest(".diff-container");
+    const domSel = (window.getSelection && window.getSelection().toString()) || "";
+    const inSelectable = inDiff || !!t.closest(".lce-hover-card, .lce-ic-resp, .wb-panel");
+    if (!inTextField && !inTerminal && !inSelectable && !domSel) return;
+
+    e.preventDefault();
+    const icon13 = (svg) => svg ? svg.replace(/width="\d+" height="\d+"/, 'width="13" height="13"') : "";
+    const items = [];
+    if (inTextField && !t.readOnly && !t.disabled) {
+      items.push(
+        { label: "Undo", accel: "⌘Z", icon: icon13(I.undo), action: () => { t.focus(); execCommand("undo"); } },
+        { label: "Redo", accel: "⇧⌘Z", icon: icon13(I.redo), action: () => { t.focus(); execCommand("redo"); } },
+        { separator: true },
+        { label: "Cut", accel: "⌘X", icon: icon13(I.cut), action: () => { t.focus(); execCommand("editor.action.clipboardCutAction"); } },
+        { label: "Copy", accel: "⌘C", icon: icon13(I.copyCode), action: () => { t.focus(); execCommand("editor.action.clipboardCopyAction"); } },
+        { label: "Paste", accel: "⌘V", icon: icon13(I.paste), action: () => { t.focus(); execCommand("editor.action.clipboardPasteAction"); } },
+        { separator: true },
+        { label: "Select All", accel: "⌘A", icon: icon13(I.selectAll), action: () => { t.focus(); execCommand("editor.action.selectAll"); } }
+      );
+    } else if (inTerminal) {
+      items.push(
+        { label: "Copy", accel: "⌘C", icon: icon13(I.copyCode), enabled: !!domSel, action: () => { if (domSel) writeClipboardText(domSel); } },
+        { label: "Paste", accel: "⌘V", icon: icon13(I.paste), action: async () => { const txt = await readClipboardText(); if (txt && window.LCodeTerminal && window.LCodeTerminal.pasteText) window.LCodeTerminal.pasteText(txt); } },
+        { label: "Select All", accel: "⌘A", icon: icon13(I.selectAll), action: () => execCommand("editor.action.selectAll") },
+        { separator: true },
+        { label: "Clear", icon: icon13(I.trash), action: () => execCommand("workbench.action.terminal.clear") }
+      );
+    } else {
+      items.push(
+        { label: "Copy", accel: "⌘C", icon: icon13(I.copyCode), enabled: !!domSel, action: () => { if (domSel) writeClipboardText(domSel); } },
+        { label: "Select All", accel: "⌘A", icon: icon13(I.selectAll), action: () => {
+          const scope = t.closest("#diff-left, #diff-right, .lce-hover-card, .lce-ic-resp, .diff-container, .wb-panel");
+          if (scope && window.getSelection) {
+            const r = document.createRange();
+            r.selectNodeContents(scope);
+            const s = window.getSelection();
+            s.removeAllRanges();
+            s.addRange(r);
+          } else {
+            execCommand("editor.action.selectAll");
+          }
+        } }
+      );
+    }
+    S.ctxMenu = { x: e.clientX, y: e.clientY, items };
+    renderOverlays();
+  });
 
   window.addEventListener("blur", () => {
-    dismissedAnchorOnMouseDown = "";
+    setDismissedAnchor("");
     dismissTransientMenus(null);
   });
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (S.modalDialog) {
+        e.preventDefault();
+        e.stopPropagation();
+        const md = S.modalDialog;
+        S.modalDialog = null;
+        renderOverlays();
+        if (md.onResolve) md.onResolve(null);
+        if (md.reqId) rpc("ext.uiResponse", { reqId: md.reqId, value: null }).catch(() => {});
+        return;
+      }
       if (S.openMenuIdx >= 0 || S.ctxMenu || (S.copilot && S.copilot.popover)) {
         e.preventDefault();
         e.stopPropagation();
@@ -6874,57 +7589,122 @@
 
   let chordPending = "";
   window.addEventListener("keydown", (e) => {
-    const meta = e.metaKey || e.ctrlKey;
-    const key = e.key.toLowerCase();
+    if (e.isComposing || e.keyCode === 229) return;
+    const t = e.target instanceof Element ? e.target : null;
+    const inTerminal = !!(t && t.closest && t.closest(".lct-wrap"));
+    const inFormInput = !!(t && (
+      t.tagName === "INPUT" ||
+      (t.tagName === "TEXTAREA" && !t.classList.contains("lce-hidden-input") && !t.classList.contains("lct-input")) ||
+      t.tagName === "SELECT" ||
+      t.isContentEditable
+    ));
+    const inEditorInput = !!(t && t.classList && t.classList.contains("lce-hidden-input"));
+    const meta = IS_MAC_OS ? (e.metaKey && !e.ctrlKey) : (e.metaKey || e.ctrlKey);
+    const key = (e.key || "").toLowerCase();
+
+    if (S.modalDialog && !meta && e.key !== "F1") return;
+    if (inTerminal && e.ctrlKey && !e.metaKey && key !== "`" && !(e.shiftKey && key === "g")) return;
+
     if (chordPending === "k") {
       chordPending = "";
-      if (key === "t") { e.preventDefault(); openThemePicker(); return; }
-      if (key === "s") { e.preventDefault(); execCommand("workbench.action.openGlobalKeybindings"); return; }
-      if (key === "z") { e.preventDefault(); execCommand("workbench.action.toggleZenMode"); return; }
-      if (key === "w") { e.preventDefault(); execCommand("workbench.action.closeAllEditors"); return; }
-      if (key === "f") { e.preventDefault(); execCommand("workbench.action.closeFolder"); return; }
+      if (key === "t") { e.preventDefault(); e.stopPropagation(); openThemePicker(); return; }
+      if (key === "s" || key === "r") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.openGlobalKeybindings"); return; }
+      if (key === "z") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.toggleZenMode"); return; }
+      if (key === "w") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.closeAllEditors"); return; }
+      if (key === "f") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.closeFolder"); return; }
+      if (key === "u") {
+        e.preventDefault(); e.stopPropagation();
+        const gIdx = S.activeGroupIdx || 0;
+        const grp = S.groups[gIdx];
+        if (grp) grp.tabs.filter(tb => !tb.dirty).map(tb => tb.id).forEach(id => closeTab(gIdx, id));
+        return;
+      }
     }
     if (meta && !e.shiftKey && !e.altKey && key === "k") {
+      e.preventDefault();
       chordPending = "k";
       setTimeout(() => { chordPending = ""; }, 1200);
       return;
     }
-    if (meta && e.shiftKey && key === "t") { e.preventDefault(); execCommand("workbench.action.reopenClosedEditor"); return; }
+    if (e.ctrlKey && e.altKey && e.metaKey && !e.shiftKey && key === "n") { e.preventDefault(); e.stopPropagation(); execCommand("explorer.newFile"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "t") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.reopenClosedEditor"); return; }
     if (meta && !e.shiftKey && !e.altKey && ["1", "2", "3", "4", "5"].includes(key)) {
       e.preventDefault();
+      e.stopPropagation();
       const cmds = ["workbench.action.focusFirstEditorGroup", "workbench.action.focusSecondEditorGroup", "workbench.action.focusThirdEditorGroup", "workbench.action.focusFourthEditorGroup", "workbench.action.focusFifthEditorGroup"];
       execCommand(cmds[Number(key) - 1]);
       return;
     }
-    if (e.key === "F1" || (meta && e.shiftKey && key === "p")) { e.preventDefault(); openCommandPalette(">"); return; }
-    if (meta && !e.shiftKey && key === "p") { e.preventDefault(); openQuickOpenFile(); return; }
-    if (meta && !e.shiftKey && key === ",") { e.preventDefault(); execCommand("workbench.action.openSettings"); return; }
-    if (meta && !e.shiftKey && key === "b") { e.preventDefault(); execCommand("workbench.action.toggleSidebarVisibility"); return; }
-    if (meta && e.altKey && key === "b") { e.preventDefault(); execCommand("workbench.action.toggleAuxiliaryBar"); return; }
-    if (meta && !e.shiftKey && key === "j") { e.preventDefault(); execCommand("workbench.action.togglePanel"); return; }
-    if (e.ctrlKey && !e.shiftKey && e.key === "`") { e.preventDefault(); execCommand("workbench.action.terminal.toggleTerminal"); return; }
-    if (e.ctrlKey && e.shiftKey && e.key === "`") { e.preventDefault(); execCommand("workbench.action.terminal.new"); return; }
-    if (e.ctrlKey && !e.metaKey && key === "g") { e.preventDefault(); openQuickInputLine(); return; }
-    if (meta && e.shiftKey && key === "o") { e.preventDefault(); openQuickSymbol(); return; }
-    if (meta && !e.shiftKey && key === "s") { e.preventDefault(); execCommand("workbench.action.files.save"); return; }
-    if (meta && e.shiftKey && key === "s") { e.preventDefault(); execCommand("workbench.action.files.saveAs"); return; }
-    if (meta && !e.shiftKey && key === "w") { e.preventDefault(); execCommand("workbench.action.closeActiveEditor"); return; }
-    if (meta && e.shiftKey && key === "w") { e.preventDefault(); execCommand("workbench.action.closeWindow"); return; }
-    if (e.ctrlKey && !e.metaKey && !e.shiftKey && key === "w") { e.preventDefault(); execCommand("workbench.action.switchWindow"); return; }
-    if (meta && !e.shiftKey && key === "n") { e.preventDefault(); execCommand("workbench.action.files.newUntitledFile"); return; }
-    if (meta && e.shiftKey && key === "n") { e.preventDefault(); execCommand("workbench.action.newWindow"); return; }
-    if (meta && e.shiftKey && e.key === "]") { e.preventDefault(); execCommand("workbench.action.nextEditor"); return; }
-    if (meta && e.shiftKey && e.key === "[") { e.preventDefault(); execCommand("workbench.action.previousEditor"); return; }
-    if (meta && !e.shiftKey && e.key === "\\") { e.preventDefault(); execCommand("workbench.action.splitEditor"); return; }
-    if (meta && e.shiftKey && !e.altKey && key === "a") { e.preventDefault(); execCommand("workbench.action.openAgentsWindow"); return; }
-    if (meta && e.shiftKey && key === "e") { e.preventDefault(); execCommand("workbench.view.explorer"); return; }
-    if (meta && e.shiftKey && key === "f") { e.preventDefault(); execCommand("workbench.view.search"); return; }
-    if (e.ctrlKey && e.shiftKey && key === "g") { e.preventDefault(); execCommand("workbench.view.scm"); return; }
-    if (meta && e.shiftKey && key === "d") { e.preventDefault(); execCommand("workbench.view.debug"); return; }
-    if (meta && e.shiftKey && key === "x") { e.preventDefault(); execCommand("workbench.view.extensions"); return; }
-    if (meta && e.shiftKey && key === "m") { e.preventDefault(); execCommand("workbench.actions.view.problems"); return; }
-    if (meta && e.shiftKey && key === "u") { e.preventDefault(); execCommand("workbench.action.output.toggleOutput"); return; }
-  });
+    if (e.key === "F1" || (meta && e.shiftKey && !e.altKey && key === "p")) { e.preventDefault(); e.stopPropagation(); openCommandPalette(">"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "p") { e.preventDefault(); e.stopPropagation(); openQuickOpenFile(); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === ",") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.openSettings"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "b") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.toggleSidebarVisibility"); return; }
+    if (meta && e.altKey && !e.shiftKey && key === "b") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.toggleAuxiliaryBar"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "b") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.tasks.build"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "j") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.togglePanel"); return; }
+    if (e.ctrlKey && !e.shiftKey && !e.metaKey && e.key === "`") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.terminal.toggleTerminal"); return; }
+    if (e.ctrlKey && e.shiftKey && !e.metaKey && e.key === "`") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.terminal.new"); return; }
+    if (e.ctrlKey && !e.metaKey && !e.shiftKey && key === "g") { e.preventDefault(); e.stopPropagation(); openQuickInputLine(); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "o") { e.preventDefault(); e.stopPropagation(); openQuickSymbol(); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "o") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.files.openFileFolder"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "t") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.showAllSymbols"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "s") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.files.save"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "s") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.files.saveAs"); return; }
+    if (meta && e.altKey && !e.shiftKey && key === "s") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.files.saveAll"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "w") {
+      e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.closeActiveEditor"); return;
+    }
+    if (IS_MAC_OS && e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && key === "w") {
+      e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.switchWindow"); return;
+    }
+    if (meta && e.shiftKey && !e.altKey && key === "w") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.closeWindow"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "n") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.files.newUntitledFile"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "n") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.newWindow"); return; }
+    if (meta && e.shiftKey && e.key === "]") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.nextEditor"); return; }
+    if (meta && e.shiftKey && e.key === "[") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.previousEditor"); return; }
+    if (meta && !e.shiftKey && e.key === "\\") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.splitEditor"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "a") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.openAgentsWindow"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "e") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.view.explorer"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "f") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.view.search"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "h") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.replaceInFiles"); return; }
+    if (e.ctrlKey && e.shiftKey && !e.metaKey && key === "g") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.view.scm"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "d") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.view.debug"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "x") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.view.extensions"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "m") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.actions.view.problems"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "u") { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.output.toggleOutput"); return; }
+    if (meta && e.shiftKey && !e.altKey && key === "v") { e.preventDefault(); e.stopPropagation(); execCommand("markdown.showPreview"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "r" && !inFormInput) { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.reloadWindow"); return; }
+    if (e.altKey && !meta && !e.shiftKey && key === "z") { e.preventDefault(); e.stopPropagation(); execCommand("editor.action.toggleWordWrap"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "i") { e.preventDefault(); e.stopPropagation(); execCommand("inlineChat.start"); return; }
+    if (meta && !e.shiftKey && !e.altKey && e.key === ".") { e.preventDefault(); e.stopPropagation(); execCommand("editor.action.quickFix"); return; }
+    if (meta && !e.shiftKey && !e.altKey && key === "l") {
+      const cur = activeTab();
+      if (cur && cur.kind === "code") { e.preventDefault(); e.stopPropagation(); execCommand("antigravity.insertSnippet"); return; }
+    }
+    if (e.key === "F5" && !meta && !e.altKey) {
+      e.preventDefault(); e.stopPropagation();
+      execCommand(e.shiftKey ? "workbench.action.debug.stop" : (e.ctrlKey ? "workbench.action.debug.run" : "workbench.action.debug.start"));
+      return;
+    }
+    if (e.key === "F10" && !meta && !e.altKey && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); execCommand("workbench.action.debug.stepOver"); return; }
+    if (e.key === "F11" && !meta && !e.altKey) { e.preventDefault(); e.stopPropagation(); execCommand(e.shiftKey ? "workbench.action.debug.stepOut" : "workbench.action.debug.stepInto"); return; }
+    if (e.key === "F7" && !meta && !e.altKey) { e.preventDefault(); e.stopPropagation(); execCommand(e.shiftKey ? "workbench.action.compareEditor.previousChange" : "workbench.action.compareEditor.nextChange"); return; }
+    if (e.key === "F3" && e.altKey && !meta) { e.preventDefault(); e.stopPropagation(); execCommand(e.shiftKey ? "editor.action.dirtydiff.previous" : "editor.action.dirtydiff.next"); return; }
+
+    // Fallback editor/edit shortcuts when focus is on a non-input container (e.g. after opening tab, diff view, toolbar click)
+    if (!inFormInput && !inEditorInput && !inTerminal && activeTab()?.kind === "code") {
+      if (meta && !e.altKey && !e.shiftKey && key === "f") { e.preventDefault(); execCommand("actions.find"); return; }
+      if (meta && e.altKey && !e.shiftKey && key === "f") { e.preventDefault(); execCommand("editor.action.startFindReplaceAction"); return; }
+      if (meta && !e.altKey && !e.shiftKey && key === "/") { e.preventDefault(); execCommand("editor.action.commentLine"); return; }
+      if (e.altKey && e.shiftKey && !meta && key === "f") { e.preventDefault(); execCommand("editor.action.formatDocument"); return; }
+      if (meta && !e.altKey && !e.shiftKey && key === "z") { e.preventDefault(); execCommand("undo"); return; }
+      if ((meta && e.shiftKey && !e.altKey && key === "z") || (e.ctrlKey && !e.metaKey && !e.shiftKey && key === "y")) { e.preventDefault(); execCommand("redo"); return; }
+      if (meta && !e.altKey && !e.shiftKey && key === "x") { e.preventDefault(); execCommand("editor.action.clipboardCutAction"); return; }
+      if (meta && !e.altKey && !e.shiftKey && key === "c") { e.preventDefault(); execCommand("editor.action.clipboardCopyAction"); return; }
+      if (meta && !e.altKey && !e.shiftKey && key === "v") { e.preventDefault(); execCommand("editor.action.clipboardPasteAction"); return; }
+      if (meta && !e.altKey && !e.shiftKey && key === "a") { e.preventDefault(); execCommand("editor.action.selectAll"); return; }
+    }
+  }, true);
 
   let persistTimer = null;
 
@@ -6941,7 +7721,8 @@
             if (buf) {
               const st = {
                 cursor: buf.cursor || { line: 1, col: 1 },
-                scrollTop: Math.round(buf.scrollTop || 0)
+                scrollTop: Math.round(buf.scrollTop || 0),
+                scrollLeft: Math.round(buf.scrollLeft || 0)
               };
               if ((t.dirty || t.path.startsWith("Untitled-")) && typeof buf.content === "string" && buf.content.length < 512000) {
                 st.dirty = true;
@@ -7083,6 +7864,7 @@
         if (!st || typeof st !== "object") continue;
         const cur = st.cursor && st.cursor.line ? { line: Number(st.cursor.line) || 1, col: Number(st.cursor.col) || 1 } : { line: 1, col: 1 };
         const sTop = Number(st.scrollTop) || 0;
+        const sLeft = Number(st.scrollLeft) || 0;
         if (st.dirty && typeof st.dirtyContent === "string") {
           const existing = S.buffers[p];
           S.buffers[p] = {
@@ -7096,6 +7878,7 @@
             cursor: cur,
             selections: [{ aLine: cur.line, aCol: cur.col, hLine: cur.line, hCol: cur.col }],
             scrollTop: sTop,
+            scrollLeft: sLeft,
             undoStack: [],
             redoStack: [],
             gitGutter: (existing && existing.gitGutter) || { added: [], modified: [], deleted: [] }
@@ -7104,6 +7887,7 @@
           S.buffers[p].cursor = cur;
           S.buffers[p].selections = [{ aLine: cur.line, aCol: cur.col, hLine: cur.line, hCol: cur.col }];
           S.buffers[p].scrollTop = sTop;
+          S.buffers[p].scrollLeft = sLeft;
         }
       }
 
@@ -7229,6 +8013,11 @@
         }
       }
     }
+    if (!isEmptyWin && init.initialDiagnostics && typeof init.initialDiagnostics === "object") {
+      for (const [relP, items] of Object.entries(init.initialDiagnostics)) {
+        if (Array.isArray(items)) S.diagnostics[relP] = items;
+      }
+    }
 
     if (init.hotCount != null && init.hotCount > S.hotCount) S.hotCount = init.hotCount;
     applyTheme(init.theme);
@@ -7337,13 +8126,114 @@
         for (const k of Object.keys(S.webviewRequested)) {
           if (!S.webviewGens[k]) delete S.webviewRequested[k];
         }
-        renderWorkbench();
+        const hasLiveEditors = !!document.getElementById("editor-groups-mount") && !S.agentsWindowMode &&
+          !S.groups.some(g => { const t = activeTab(g); return t && t.kind === "extdetail"; });
+        if (hasLiveEditors) {
+          const actBar = document.getElementById("wb-activitybar");
+          if (actBar) {
+            actBar.innerHTML = renderActivityBarInnerHtml();
+            bindActivityBarEvents();
+          }
+          if (S.sidebarVisible && document.getElementById("wb-sidebar")) renderSidebar();
+          const aux = S.auxVisible ? document.getElementById("wb-auxbar") : null;
+          if (aux && !aux.contains(document.activeElement)) {
+            aux.innerHTML = renderAuxBarInnerHtml();
+            bindAuxBarEvents(aux);
+          }
+          renderStatusBar();
+          const wantTheme = S.settings && S.settings["workbench.colorTheme"];
+          if (wantTheme && (!S.theme || (S.theme.id !== wantTheme && S.theme.label !== wantTheme))) {
+            const foundTheme = (S.themes || []).find(t => t.id === wantTheme || t.label === wantTheme);
+            if (foundTheme) applyTheme(foundTheme);
+          }
+          syncLiveWebviewBounds();
+        } else {
+          renderWorkbench();
+        }
       } else if (msg.type === "recent_cleared") {
         S.recent = [];
         S.menus = msg.menus || S.menus;
         renderWorkbench();
       } else if (msg.type === "command") {
         execCommand(msg.command, msg.arg);
+      } else if (msg.type === "open_file") {
+        const isDedicatedAgents = new URLSearchParams(location.search).get("agents") === "1";
+        if (!isDedicatedAgents && msg.file) {
+          if (S.agentsWindowMode) S.agentsWindowMode = false;
+          const opts = {
+            preview: !!msg.preview,
+            forceText: msg.forceText !== false,
+            groupIdx: resolveTargetGroupIdx(msg.viewColumn)
+          };
+          if (msg.line > 0) {
+            opts.line = msg.line;
+            opts.col = msg.col > 0 ? msg.col : 1;
+          }
+          await openFile(msg.file, opts);
+        }
+      } else if (msg.type === "open_diff") {
+        const isDedicatedAgents = new URLSearchParams(location.search).get("agents") === "1";
+        if (!isDedicatedAgents && (msg.file || msg.rightUri || msg.leftUri)) {
+          if (S.agentsWindowMode) S.agentsWindowMode = false;
+          const gIdx = resolveTargetGroupIdx(msg.viewColumn);
+          const group = S.groups[gIdx] || S.groups[0];
+          const normPath = normalizeWorkspacePath(msg.file || "");
+          const tabId = `diff:${msg.leftUri || ""}<->${msg.rightUri || normPath}`;
+          const title = msg.title || `${(normPath || "Diff").split("/").pop()} (Diff)`;
+          const diffData = {
+            file: normPath || msg.file || "",
+            original: msg.original || "",
+            modified: msg.modified || ""
+          };
+          const existing = group.tabs.find(x => x.id === tabId);
+          if (existing) {
+            existing.title = title;
+            existing.diffData = diffData;
+            existing.diffLine = msg.line > 0 ? msg.line : 0;
+            existing._diffLineApplied = 0;
+            delete existing.diffScrollTop;
+            if (!msg.preview) existing.preview = false;
+          } else {
+            const newTab = {
+              id: tabId,
+              kind: "diff",
+              title,
+              path: normPath,
+              leftUri: msg.leftUri || "",
+              rightUri: msg.rightUri || "",
+              diffLine: msg.line > 0 ? msg.line : 0,
+              preview: !!msg.preview,
+              diffData
+            };
+            const prevIdx = msg.preview ? group.tabs.findIndex(t => t.preview && !t.dirty) : -1;
+            if (prevIdx >= 0) group.tabs[prevIdx] = newTab;
+            else group.tabs.push(newTab);
+          }
+          if (normPath && S.buffers[normPath] && S.buffers[normPath].content === S.buffers[normPath].savedContent &&
+              (!msg.rightUri || msg.rightUri.startsWith("file://")) && typeof msg.modified === "string") {
+            S.buffers[normPath].content = msg.modified;
+            S.buffers[normPath].savedContent = msg.modified;
+          }
+          group.activeTabId = tabId;
+          S.activeGroupIdx = gIdx;
+          if (normPath) S.selectedTreePath = normPath;
+          renderCenterEditorsOnly();
+        }
+      } else if (msg.type === "close_tab") {
+        const normPath = normalizeWorkspacePath(msg.file || "");
+        for (let gIdx = S.groups.length - 1; gIdx >= 0; gIdx--) {
+          const g = S.groups[gIdx];
+          const matches = g.tabs.filter(t => {
+            if (msg.kind === "diff" && t.kind === "diff") {
+              return (!msg.leftUri || t.leftUri === msg.leftUri) && (!msg.rightUri || t.rightUri === msg.rightUri);
+            }
+            if (msg.kind === "code" && t.kind === "code") {
+              return normPath && t.path === normPath;
+            }
+            return false;
+          });
+          for (const t of matches) closeTab(gIdx, t.id);
+        }
       } else if (msg.type === "theme_changed") {
         applyTheme(msg.theme);
         renderStatusBar();
@@ -7351,10 +8241,23 @@
         applySettings(msg.settings);
         renderWorkbench();
       } else if (msg.type === "diagnostics") {
-        S.diagnostics[msg.file] = msg.items || [];
+        const diagFile = normalizeWorkspacePath(msg.file || "");
+        if (diagFile) S.diagnostics[diagFile] = msg.items || [];
         renderStatusBar();
         if (S.panelVisible && S.activePanelTab === "problems") renderPanelBody();
-        if (window.LCodeEditor && window.LCodeEditor.onDiagnostics) window.LCodeEditor.onDiagnostics(msg.file, msg.items || []);
+        if (window.LCodeEditor && window.LCodeEditor.onDiagnostics) window.LCodeEditor.onDiagnostics(diagFile, msg.items || []);
+      } else if (msg.type === "file_edited") {
+        const norm = normalizeWorkspacePath(msg.file || "");
+        if (norm && S.buffers[norm] && typeof msg.content === "string") {
+          S.buffers[norm].content = msg.content;
+          S.buffers[norm].savedContent = msg.content;
+          for (const g of S.groups) {
+            for (const t of g.tabs) {
+              if (t.kind === "code" && t.path === norm) t.dirty = false;
+            }
+          }
+          renderCenterEditorsOnly();
+        }
       } else if (msg.type === "term_data") {
         if (window.LCodeTerminal && window.LCodeTerminal.onData) window.LCodeTerminal.onData(msg.id, msg.data);
       } else if (msg.type === "term_exit") {
@@ -7497,12 +8400,25 @@
             turn.streaming = false;
             if (msg.text) turn.assistantResponse = msg.text;
             if (S.copilot.streamingId === sid) S.copilot.streamingId = "";
+            document.querySelectorAll(`[data-stream-body="${CSS.escape(sid)}"]`).forEach(el => {
+              el.innerHTML = renderCopilotMarkdown(turn.assistantResponse);
+              bindCopilotCodeActions(el);
+            });
             rerenderVisibleCopilotContainers();
             scrollCopilotTurnsBottom();
             ensureCopilotSessionsLoaded(true);
           }
         } else {
           // Non-copilot chat key fallback stream
+          document.querySelectorAll(`[data-stream-body="${CSS.escape(sid)}"]`).forEach(el => {
+            if (msg.kind === "delta") {
+              el.dataset.rawText = (el.dataset.rawText || "") + (msg.delta || "");
+              el.innerHTML = renderCopilotMarkdown(el.dataset.rawText);
+            } else if (msg.kind === "done" && msg.text) {
+              el.dataset.rawText = msg.text;
+              el.innerHTML = renderCopilotMarkdown(msg.text);
+            }
+          });
           for (const arr of Object.values(S.chatHistories)) {
             const found = (arr || []).find(m => m._streamId === sid);
             if (found) {
@@ -7511,7 +8427,16 @@
               } else if (msg.kind === "done" && msg.text) {
                 found.text = msg.text;
               }
-              renderWorkbench();
+              if (S.agentsWindowMode) {
+                const stage = document.getElementById("agents-stage-mount");
+                if (stage) { stage.innerHTML = renderActiveAgentStageHtml(); bindChatInputs(stage, renderWorkbench); }
+              } else if (S.sidebarVisible && document.getElementById("wb-sidebar")) {
+                renderSidebar();
+              } else if (S.auxVisible && document.getElementById("wb-auxbar")) {
+                const aux = document.getElementById("wb-auxbar");
+                aux.innerHTML = renderAuxBarInnerHtml();
+                bindAuxBarEvents(aux);
+              }
               break;
             }
           }

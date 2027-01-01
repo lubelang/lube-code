@@ -18,7 +18,8 @@ const serverPort = Number(process.argv[3] || 0);
 let settingsStore = {
   'lube.path': '/Volumes/1tb_External/dev/lube/lube',
   'lube.diagnostics.onType': true,
-  'telemetry.telemetryLevel': 'all'
+  'telemetry.telemetryLevel': 'all',
+  'antigravity.enableInlineDiff': false
 };
 // Load real VS Code user settings.json (JSONC-safe) so installed extensions inherit user preferences
 try {
@@ -30,6 +31,8 @@ try {
     Object.assign(settingsStore, JSON.parse(raw));
   }
 } catch (_) {}
+// Lube Code renders diffs via side-by-side diff tabs rather than inline editor decorations
+settingsStore['antigravity.enableInlineDiff'] = false;
 const schemaDefaults = {};
 let ipcSock = null;
 
@@ -90,6 +93,10 @@ class FileSystemError extends Error {
   static Unavailable(u) { return new FileSystemError(u ? String(u) : 'Unavailable', 'Unavailable'); }
 }
 
+function safeDecodeURIComponent(s) {
+  try { return decodeURIComponent(s); } catch (_) { return s; }
+}
+
 class Uri {
   constructor(scheme, authority, fsPathOrPath, query, fragment) {
     this.scheme = scheme || 'file';
@@ -103,11 +110,13 @@ class Uri {
   static file(p) { return new Uri('file', '', path.resolve(String(p || ''))); }
   static parse(s) {
     const str = String(s || '');
-    if (str.startsWith('file://')) return new Uri('file', '', decodeURIComponent(str.slice(7)));
     try {
       const u = new URL(str);
-      return new Uri(u.protocol.replace(/:$/, ''), u.host, u.pathname, u.search.replace(/^\?/, ''), u.hash.replace(/^#/, ''));
+      const scheme = u.protocol.replace(/:$/, '');
+      const pathname = safeDecodeURIComponent(u.pathname);
+      return new Uri(scheme, u.host, pathname, u.search.replace(/^\?/, ''), u.hash.replace(/^#/, ''));
     } catch (_) {
+      if (str.startsWith('file://')) return new Uri('file', '', safeDecodeURIComponent(str.slice(7)));
       return new Uri('file', '', str);
     }
   }
@@ -165,12 +174,20 @@ class Position {
 
 class Range {
   constructor(a, b, c, d) {
+    let s, e;
     if (typeof a === 'number') {
-      this.start = new Position(a, b);
-      this.end = new Position(c, d);
+      s = new Position(a, b);
+      e = new Position(c, d);
     } else {
-      this.start = a || new Position(0, 0);
-      this.end = b || this.start;
+      s = a || new Position(0, 0);
+      e = b || s;
+    }
+    if (s.isAfter(e)) {
+      this.start = e;
+      this.end = s;
+    } else {
+      this.start = s;
+      this.end = e;
     }
   }
   get isEmpty() { return this.start.isEqual(this.end); }
@@ -180,17 +197,36 @@ class Range {
     return !posOrRange.isBefore(this.start) && !posOrRange.isAfter(this.end);
   }
   isEqual(other) { return !!(other && this.start.isEqual(other.start) && this.end.isEqual(other.end)); }
-  intersection(other) { return other; }
-  union(other) { return other || this; }
+  intersection(other) {
+    if (!other) return undefined;
+    const s = this.start.isAfter(other.start) ? this.start : other.start;
+    const e = this.end.isBefore(other.end) ? this.end : other.end;
+    if (s.isAfter(e)) return undefined;
+    return new Range(s, e);
+  }
+  union(other) {
+    if (!other) return this;
+    const s = this.start.isBefore(other.start) ? this.start : other.start;
+    const e = this.end.isAfter(other.end) ? this.end : other.end;
+    return new Range(s, e);
+  }
   with(start, end) { return new Range(start || this.start, end || this.end); }
 }
 
 class Selection extends Range {
   constructor(a, b, c, d) {
-    super(a, b, c, d);
-    this.anchor = this.start;
-    this.active = this.end;
-    this.isReversed = false;
+    let anc, act;
+    if (typeof a === 'number') {
+      anc = new Position(a, b);
+      act = new Position(c, d);
+    } else {
+      anc = a || new Position(0, 0);
+      act = b || anc;
+    }
+    super(anc, act);
+    this.anchor = anc;
+    this.active = act;
+    this.isReversed = anc.isAfter(act);
   }
 }
 
@@ -565,6 +601,10 @@ const signatureProviders = [];
 const definitionProviders = [];
 const symbolProviders = [];
 const linkProviders = [];
+const codeActionProviders = [];
+const diagnosticCollections = new Map(); // name -> Map<fsPath, Diagnostic[]>
+const externalDiagnostics = new Map();   // fsPath -> Diagnostic[]
+const cachedCodeActions = new Map();     // actionId -> { action, doc }
 const documents = new Map();
 const webviewProviders = new Map();      // viewId -> { provider, options }
 const customEditorProviders = new Map(); // viewType -> { provider, options }
@@ -573,10 +613,14 @@ const treeProviders = new Map();         // viewId -> { provider, nodesById: Map
 const statusBarItems = new Map();        // itemId -> state
 const pendingUiRequests = new Map();     // reqId -> { resolve }
 const cachedCmdArgs = new Map();         // argToken -> raw JS args array
+const textDocContentProviders = new Map(); // scheme -> provider
+const fileSystemProviders = new Map();     // scheme -> { provider, options }
+const tabGroupsState = [{ tabs: [], activeTab: undefined, isActive: true, viewColumn: 1 }];
 let panelSeq = 0;
 let statusSeq = 0;
 let uiReqSeq = 0;
 let cmdArgSeq = 0;
+let codeActionSeq = 0;
 let currentThemeMeta = { isDark: true, colors: {} };
 
 const didOpenDoc = new EventEmitter();
@@ -588,6 +632,12 @@ const didGrantTrust = new EventEmitter();
 const didCloseTerm = new EventEmitter();
 const didEndTask = new EventEmitter();
 const didChangeColorTheme = new EventEmitter();
+const didChangeActiveEditor = new EventEmitter();
+const didChangeVisibleEditors = new EventEmitter();
+const didChangeEditorSelection = new EventEmitter();
+const didChangeDiagnostics = new EventEmitter();
+const didChangeTabs = new EventEmitter();
+const didChangeTabGroups = new EventEmitter();
 
 // Pre-populate installed extensions & configuration schema defaults
 const allExtensionsById = new Map();
@@ -723,6 +773,7 @@ function matchesSelector(sel, doc) {
   if (!sel) return true;
   if (typeof sel === 'string') return sel === doc.languageId || sel === '*';
   if (Array.isArray(sel)) return sel.some(s => matchesSelector(s, doc));
+  if (sel.scheme && doc.uri && sel.scheme !== doc.uri.scheme) return false;
   if (sel.language) return sel.language === doc.languageId || sel.language === '*';
   return true;
 }
@@ -1051,11 +1102,48 @@ const vscodeApi = {
         emitToLube({ event: 'context_key', key: k, value: v });
         return undefined;
       }
+      if (id === 'vscode.diff') {
+        const leftUri = resolveUriArg(args[0]);
+        const rightUri = resolveUriArg(args[1]);
+        const hasTitle = typeof args[2] === 'string';
+        const title = hasTitle ? args[2] : '';
+        const showArg = hasTitle ? args[3] : args[2];
+        await openDiffImpl(leftUri, rightUri, title, showArg);
+        return undefined;
+      }
+      if (id === 'vscode.changes') {
+        const entries = Array.isArray(args[1]) ? args[1] : [];
+        const baseTitle = typeof args[0] === 'string' ? args[0] : '';
+        for (const item of entries.slice(0, 10)) {
+          if (Array.isArray(item) && item.length >= 3) {
+            const resUri = resolveUriArg(item[0]);
+            const leftUri = resolveUriArg(item[1]);
+            const rightUri = resolveUriArg(item[2]);
+            const label = baseTitle ? `${path.basename(filePathFromUri(resUri))} (${baseTitle})` : '';
+            await openDiffImpl(leftUri, rightUri, label, { preview: entries.length === 1 });
+          }
+        }
+        return undefined;
+      }
       if (id === 'vscode.open' || id === 'vscode.openWith') {
         const target = args[0];
-        const s = target instanceof Uri ? target.toString() : String(target || '');
-        if (s.startsWith('http://') || s.startsWith('https://')) {
-          emitToLube({ event: 'open_external', url: s });
+        const rawStr = target instanceof Uri ? target.toString() : (typeof target === 'string' ? target : '');
+        if (rawStr.startsWith('http://') || rawStr.startsWith('https://')) {
+          emitToLube({ event: 'open_external', url: rawStr });
+          return undefined;
+        }
+        const u = resolveUriArg(target);
+        if (u.scheme === 'http' || u.scheme === 'https') {
+          emitToLube({ event: 'open_external', url: u.toString() });
+          return undefined;
+        }
+        if (u.scheme === 'file' || !u.scheme) {
+          if (id === 'vscode.openWith' && typeof args[1] === 'string' && args[1] !== 'default' && customEditorProviders.has(args[1])) {
+            await openCustomEditorPanel({ viewType: args[1], filePath: u.fsPath });
+            return undefined;
+          }
+          const showOpts = id === 'vscode.openWith' ? args[2] : args[1];
+          await showTextDocumentImpl(u, showOpts, undefined, false);
           return undefined;
         }
       }
@@ -1067,20 +1155,29 @@ const vscodeApi = {
   }),
 
   languages: withAutoEvents({
+    onDidChangeDiagnostics: didChangeDiagnostics.event,
     createDiagnosticCollection(name) {
       const store = new Map();
+      const colKey = name || ('diag_' + diagnosticCollections.size);
+      diagnosticCollections.set(colKey, store);
+      const notifyUri = (fsPath) => {
+        try { didChangeDiagnostics.fire({ uris: [Uri.file(fsPath)] }); } catch (_) {}
+      };
       return {
         name,
         set(uri, diags) {
           if (Array.isArray(uri)) { for (const [u, d] of uri) this.set(u, d); return; }
           if (!uri || !uri.fsPath) return;
           const key = uri.fsPath;
-          store.set(key, diags || []);
+          const list = Array.isArray(diags) ? diags : [];
+          if (list.length > 0) store.set(key, list);
+          else store.delete(key);
+          notifyUri(key);
           emitToLube({
             event: 'diagnostics',
             source: name,
             file: key,
-            items: (diags || []).map(d => ({
+            items: list.map(d => ({
               line: (d.range ? d.range.start.line : 0) + 1,
               col: (d.range ? d.range.start.character : 0) + 1,
               severity: d.severity === 1 ? 'warning' : 'error',
@@ -1089,12 +1186,23 @@ const vscodeApi = {
             }))
           });
         },
-        delete(uri) { if (uri && uri.fsPath) { store.delete(uri.fsPath); emitToLube({ event: 'diagnostics', source: name, file: uri.fsPath, items: [] }); } },
-        clear() { for (const k of store.keys()) emitToLube({ event: 'diagnostics', source: name, file: k, items: [] }); store.clear(); },
-        forEach(cb) { store.forEach((v, k) => cb(Uri.file(k), v, this)); },
+        delete(uri) {
+          if (uri && uri.fsPath) {
+            store.delete(uri.fsPath);
+            notifyUri(uri.fsPath);
+            emitToLube({ event: 'diagnostics', source: name, file: uri.fsPath, items: [] });
+          }
+        },
+        clear() {
+          const paths = [...store.keys()];
+          for (const k of paths) emitToLube({ event: 'diagnostics', source: name, file: k, items: [] });
+          store.clear();
+          if (paths.length) didChangeDiagnostics.fire({ uris: paths.map(p => Uri.file(p)) });
+        },
+        forEach(cb, thisArg) { store.forEach((v, k) => cb.call(thisArg, Uri.file(k), v, this)); },
         get(uri) { return uri ? (store.get(uri.fsPath) || []) : []; },
         has(uri) { return uri ? store.has(uri.fsPath) : false; },
-        dispose() { this.clear(); }
+        dispose() { this.clear(); diagnosticCollections.delete(colKey); }
       };
     },
     createLanguageStatusItem(id, selector) {
@@ -1103,7 +1211,22 @@ const vscodeApi = {
     async getLanguages() {
       return ['lube', 'javascript', 'typescript', 'python', 'c', 'cpp', 'rust', 'go', 'java', 'json', 'markdown', 'html', 'css', 'shellscript', 'yaml', 'toml', 'lua', 'zig', 'swift'];
     },
-    getDiagnostics() { return []; },
+    getDiagnostics(uri) {
+      const collectFor = (fsPath) => {
+        const out = [];
+        if (externalDiagnostics.has(fsPath)) out.push(...externalDiagnostics.get(fsPath));
+        for (const col of diagnosticCollections.values()) {
+          if (col.has(fsPath)) out.push(...col.get(fsPath));
+        }
+        return out;
+      };
+      if (uri) return collectFor(resolveUriArg(uri).fsPath);
+      const allPaths = new Set(externalDiagnostics.keys());
+      for (const col of diagnosticCollections.values()) {
+        for (const fp of col.keys()) allPaths.add(fp);
+      }
+      return [...allPaths].map(fp => [Uri.file(fp), collectFor(fp)]);
+    },
     setTextDocumentLanguage(doc) { return Promise.resolve(doc); },
     setLanguageConfiguration() { return new Disposable(); },
     registerHoverProvider(sel, provider) { hoverProviders.push({ sel, provider }); return new Disposable(); },
@@ -1112,6 +1235,14 @@ const vscodeApi = {
     registerDefinitionProvider(sel, provider) { definitionProviders.push({ sel, provider }); return new Disposable(); },
     registerDocumentSymbolProvider(sel, provider) { symbolProviders.push({ sel, provider }); return new Disposable(); },
     registerDocumentLinkProvider(sel, provider) { linkProviders.push({ sel, provider }); return new Disposable(); },
+    registerCodeActionsProvider(sel, provider, metadata = {}) {
+      const entry = { sel, provider, metadata };
+      codeActionProviders.push(entry);
+      return new Disposable(() => {
+        const idx = codeActionProviders.indexOf(entry);
+        if (idx >= 0) codeActionProviders.splice(idx, 1);
+      });
+    },
     match(sel, doc) { return matchesSelector(sel, doc) ? 10 : 0; }
   }),
 
@@ -1207,20 +1338,107 @@ const vscodeApi = {
         }
       });
     },
+    registerTextDocumentContentProvider(scheme, provider) {
+      if (!scheme || !provider) return new Disposable();
+      textDocContentProviders.set(scheme, provider);
+      let changeSub = null;
+      if (typeof provider.onDidChange === 'function') {
+        changeSub = provider.onDidChange(async (uri) => {
+          const u = resolveUriArg(uri);
+          const existing = documents.get(docKeyForUri(u));
+          if (existing && typeof provider.provideTextDocumentContent === 'function') {
+            try {
+              const next = await Promise.resolve(provider.provideTextDocumentContent(u, tokenDummy));
+              if (next !== undefined && next !== null) {
+                const nextStr = String(next);
+                if (nextStr !== existing._text) {
+                  existing._update(nextStr);
+                  existing.version++;
+                  didChangeDoc.fire({ document: existing, contentChanges: [{ text: nextStr }], reason: undefined });
+                }
+              }
+            } catch (_) {}
+          }
+        });
+      }
+      return new Disposable(() => {
+        if (textDocContentProviders.get(scheme) === provider) textDocContentProviders.delete(scheme);
+        if (changeSub && changeSub.dispose) changeSub.dispose();
+      });
+    },
+    registerFileSystemProvider(scheme, provider, options = {}) {
+      if (!scheme || !provider) return new Disposable();
+      fileSystemProviders.set(scheme, { provider, options });
+      return new Disposable(() => {
+        const cur = fileSystemProviders.get(scheme);
+        if (cur && cur.provider === provider) fileSystemProviders.delete(scheme);
+      });
+    },
     async openTextDocument(uriOrPath) {
-      const u = uriOrPath instanceof Uri ? uriOrPath : (typeof uriOrPath === 'object' && uriOrPath && uriOrPath.content !== undefined)
+      const isObjWithContent = typeof uriOrPath === 'object' && uriOrPath && uriOrPath.content !== undefined;
+      const u = isObjWithContent
         ? Uri.file(path.join(workspaceRoot, 'Untitled'))
-        : Uri.file(uriOrPath);
-      if (documents.has(u.fsPath)) return documents.get(u.fsPath);
-      const txt = (typeof uriOrPath === 'object' && uriOrPath && uriOrPath.content !== undefined)
-        ? String(uriOrPath.content)
-        : (fs.existsSync(u.fsPath) ? fs.readFileSync(u.fsPath, 'utf8') : '');
-      const lang = u.fsPath.endsWith('.lube') ? 'lube' : u.fsPath.endsWith('.js') ? 'javascript' : 'plaintext';
+        : resolveUriArg(uriOrPath);
+      const key = docKeyForUri(u);
+      if (!isObjWithContent && u.scheme === 'file' && !u.query && documents.has(key)) {
+        return documents.get(key);
+      }
+      const txt = isObjWithContent ? String(uriOrPath.content) : await readUriText(u);
+      if (!isObjWithContent && documents.has(key)) {
+        const existing = documents.get(key);
+        if (txt !== existing._text) {
+          existing._update(txt);
+          existing.version++;
+        }
+        return existing;
+      }
+      const lang = (isObjWithContent && uriOrPath.language)
+        ? String(uriOrPath.language)
+        : languageIdForPath(filePathFromUri(u));
       const doc = new TextDocument(u, lang, txt);
-      documents.set(u.fsPath, doc);
+      if (isObjWithContent) doc.isUntitled = true;
+      documents.set(key, doc);
       return doc;
     },
-    async applyEdit() { return true; },
+    async applyEdit(wsEdit) {
+      if (!wsEdit || !Array.isArray(wsEdit._edits) || wsEdit._edits.length === 0) return true;
+      const byUri = new Map();
+      for (const entry of wsEdit._edits) {
+        if (!entry || !entry.uri) continue;
+        const u = resolveUriArg(entry.uri);
+        const key = docKeyForUri(u);
+        if (!byUri.has(key)) byUri.set(key, { uri: u, edits: [] });
+        const bucket = byUri.get(key).edits;
+        if (Array.isArray(entry.edits)) {
+          for (const te of entry.edits) if (te) bucket.push(te);
+        } else if (entry.range) {
+          bucket.push(new TextEdit(entry.range, entry.newText || ''));
+        } else if (entry.pos) {
+          bucket.push(TextEdit.insert(entry.pos, entry.newText || ''));
+        }
+      }
+      for (const { uri, edits } of byUri.values()) {
+        if (edits.length === 0) continue;
+        const doc = await vscodeApi.workspace.openTextDocument(uri);
+        const ops = edits.map(te => ({
+          start: doc.offsetAt(te.range ? te.range.start : new Position(0, 0)),
+          end: doc.offsetAt(te.range ? te.range.end : new Position(0, 0)),
+          text: String(te.newText || '')
+        })).sort((a, b) => (b.start - a.start) || (b.end - a.end));
+        let txt = doc.getText();
+        for (const op of ops) {
+          txt = txt.slice(0, op.start) + op.text + txt.slice(op.end);
+        }
+        doc._update(txt);
+        doc.version++;
+        if (uri.scheme === 'file' || !uri.scheme) {
+          try { fs.writeFileSync(uri.fsPath, txt, 'utf8'); } catch (_) {}
+          emitToLube({ event: 'file_edited', file: uri.fsPath, content: txt });
+        }
+        didChangeDoc.fire({ document: doc, contentChanges: [{ text: txt }], reason: undefined });
+      }
+      return true;
+    },
     async saveAll() { return true; },
     createFileSystemWatcher() {
       const e = new EventEmitter();
@@ -1244,12 +1462,58 @@ const vscodeApi = {
     state: { focused: true, active: true },
     get activeColorTheme() { return { kind: currentThemeMeta.isDark ? 2 : 1 }; },
     onDidChangeActiveColorTheme: didChangeColorTheme.event,
+    onDidChangeActiveTextEditor: didChangeActiveEditor.event,
+    onDidChangeVisibleTextEditors: didChangeVisibleEditors.event,
+    onDidChangeTextEditorSelection: didChangeEditorSelection.event,
+    async showTextDocument(docOrUri, columnOrOptions, preserveFocus) {
+      return await showTextDocumentImpl(docOrUri, columnOrOptions, preserveFocus, true);
+    },
     tabGroups: {
-      all: [{ tabs: [], activeTab: undefined, isActive: true, viewColumn: 1 }],
-      activeTabGroup: { tabs: [], activeTab: undefined, isActive: true, viewColumn: 1 },
-      close: async () => true,
-      onDidChangeTabs: new EventEmitter().event,
-      onDidChangeTabGroups: new EventEmitter().event
+      get all() { return tabGroupsState; },
+      get activeTabGroup() { return tabGroupsState.find(g => g.isActive) || tabGroupsState[0]; },
+      close: async (tabOrGroup, _preserveFocus) => {
+        const targets = Array.isArray(tabOrGroup)
+          ? tabOrGroup
+          : (tabOrGroup && Array.isArray(tabOrGroup.tabs) ? tabOrGroup.tabs : (tabOrGroup ? [tabOrGroup] : []));
+        const closed = [];
+        for (const g of tabGroupsState) {
+          const nextTabs = [];
+          for (const t of g.tabs) {
+            if (targets.includes(t)) {
+              closed.push(t);
+              const inp = t.input;
+              if (inp instanceof TabInputTextDiff) {
+                emitToLube({
+                  event: 'close_tab',
+                  kind: 'diff',
+                  leftUri: inp.original ? inp.original.toString() : '',
+                  rightUri: inp.modified ? inp.modified.toString() : '',
+                  file: filePathFromUri(inp.modified || inp.original),
+                  label: t.label || ''
+                });
+              } else if (inp && inp.uri) {
+                emitToLube({
+                  event: 'close_tab',
+                  kind: 'code',
+                  file: filePathFromUri(inp.uri),
+                  label: t.label || ''
+                });
+              }
+            } else {
+              nextTabs.push(t);
+            }
+          }
+          g.tabs = nextTabs;
+          if (g.activeTab && targets.includes(g.activeTab)) {
+            g.activeTab = g.tabs[g.tabs.length - 1];
+            if (g.activeTab) g.activeTab.isActive = true;
+          }
+        }
+        if (closed.length > 0) didChangeTabs.fire({ opened: [], closed, changed: [] });
+        return true;
+      },
+      onDidChangeTabs: didChangeTabs.event,
+      onDidChangeTabGroups: didChangeTabGroups.event
     },
     createOutputChannel(name) {
       const logLvEm = new EventEmitter();
@@ -1891,25 +2155,312 @@ async function ensureActivated(extId, extDir, mainRel) {
   }
 }
 
+function resolveUriArg(uriOrPath) {
+  if (uriOrPath instanceof Uri) return uriOrPath;
+  if (typeof uriOrPath === 'string') {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(uriOrPath)) return Uri.parse(uriOrPath);
+    return Uri.file(path.isAbsolute(uriOrPath) ? uriOrPath : path.join(workspaceRoot, uriOrPath));
+  }
+  if (uriOrPath && typeof uriOrPath === 'object') {
+    if (typeof uriOrPath.fsPath === 'string' || typeof uriOrPath.path === 'string') {
+      return Uri.from(uriOrPath);
+    }
+    if (uriOrPath.content !== undefined) {
+      return Uri.file(path.join(workspaceRoot, 'Untitled'));
+    }
+  }
+  return Uri.file(String(uriOrPath || ''));
+}
+
+function languageIdForPath(fsPath) {
+  const ext = path.extname(String(fsPath || '')).toLowerCase();
+  const map = {
+    '.lube': 'lube', '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript',
+    '.jsx': 'javascriptreact', '.ts': 'typescript', '.tsx': 'typescriptreact',
+    '.json': 'json', '.md': 'markdown', '.py': 'python', '.c': 'c', '.h': 'c',
+    '.cpp': 'cpp', '.hpp': 'cpp', '.rs': 'rust', '.css': 'css', '.html': 'html',
+    '.sh': 'shellscript', '.yaml': 'yaml', '.yml': 'yaml', '.toml': 'toml', '.xml': 'xml'
+  };
+  return map[ext] || 'plaintext';
+}
+
+function parseFragmentLineCol(fragment) {
+  const m = /^L?(\d+)(?:[:,](\d+))?(?:-L?\d+(?:[:,]\d+)?)?$/i.exec(String(fragment || '').trim());
+  if (!m) return null;
+  return {
+    line: Math.max(1, Number(m[1]) || 1),
+    col: m[2] ? Math.max(1, Number(m[2]) || 1) : 1
+  };
+}
+
+function createTextEditor(doc, opts = {}) {
+  const maxLine = Math.max(0, (doc.lineCount || 1) - 1);
+  let sel = new Selection(0, 0, 0, 0);
+  if (opts.selection && opts.selection.start) {
+    const s = opts.selection.start;
+    const e = opts.selection.end || s;
+    const sl = Math.max(0, Math.min(maxLine, Number(s.line) || 0));
+    const sc = Math.max(0, Number(s.character) || 0);
+    const el = Math.max(0, Math.min(maxLine, Number(e.line) || 0));
+    const ec = Math.max(0, Number(e.character) || 0);
+    sel = new Selection(sl, sc, el, ec);
+  }
+  const startVis = Math.max(0, sel.start.line - 10);
+  const endVis = Math.min(doc.lineCount || 1, startVis + 40);
+  return {
+    document: doc,
+    selection: sel,
+    selections: [sel],
+    visibleRanges: [new Range(startVis, 0, endVis, 0)],
+    options: { tabSize: 2, insertSpaces: true },
+    viewColumn: opts.viewColumn || 1,
+    edit: async () => true,
+    insertSnippet: async () => true,
+    setDecorations() {},
+    revealRange() {}
+  };
+}
+
+function setActiveTextEditor(editor) {
+  vscodeApi.window.activeTextEditor = editor;
+  const prev = Array.isArray(vscodeApi.window.visibleTextEditors) ? vscodeApi.window.visibleTextEditors : [];
+  const others = prev.filter(e => e && e.viewColumn !== editor.viewColumn);
+  vscodeApi.window.visibleTextEditors = [editor, ...others];
+  didChangeActiveEditor.fire(editor);
+  didChangeVisibleEditors.fire(vscodeApi.window.visibleTextEditors);
+}
+
+function docKeyForUri(u) {
+  if (!u) return '';
+  return (u.scheme === 'file' && !u.query) ? u.fsPath : u.toString();
+}
+
+function filePathFromUri(u) {
+  if (!u) return '';
+  if (u.scheme === 'file' || !u.scheme) return u.fsPath;
+  let p = String(u.path || '');
+  if (/^\/?file:\/\//.test(p)) p = p.replace(/^\/?file:\/\/\/?/, '/');
+  return p || u.fsPath;
+}
+
+async function readUriText(u) {
+  if (!u) return '';
+  if (u.scheme && textDocContentProviders.has(u.scheme)) {
+    const prov = textDocContentProviders.get(u.scheme);
+    if (prov && typeof prov.provideTextDocumentContent === 'function') {
+      try {
+        const content = await Promise.resolve(prov.provideTextDocumentContent(u, tokenDummy));
+        if (content !== undefined && content !== null) return String(content);
+      } catch (_) {}
+    }
+  }
+  if (u.scheme && fileSystemProviders.has(u.scheme)) {
+    const entry = fileSystemProviders.get(u.scheme);
+    if (entry && entry.provider && typeof entry.provider.readFile === 'function') {
+      try {
+        const bytes = await Promise.resolve(entry.provider.readFile(u));
+        if (bytes) return Buffer.from(bytes).toString('utf8');
+      } catch (_) {}
+    }
+  }
+  if (u.scheme === 'file' || !u.scheme) {
+    try {
+      if (fs.existsSync(u.fsPath) && !fs.statSync(u.fsPath).isDirectory()) {
+        return fs.readFileSync(u.fsPath, 'utf8');
+      }
+    } catch (_) {}
+  }
+  const cached = documents.get(docKeyForUri(u));
+  return cached ? cached.getText() : '';
+}
+
+function tabInputKey(inp) {
+  if (!inp) return '';
+  if (inp instanceof TabInputTextDiff) {
+    return `diff:${inp.original ? inp.original.toString() : ''}<->${inp.modified ? inp.modified.toString() : ''}`;
+  }
+  if (inp.uri) return `text:${inp.uri.toString()}`;
+  return '';
+}
+
+function upsertTabInTabGroups({ label, viewColumn, isPreview, input }) {
+  const col = Math.max(1, Number(viewColumn) || 1);
+  let targetGroup = tabGroupsState.find(g => g.viewColumn === col);
+  let groupCreated = false;
+  if (!targetGroup) {
+    targetGroup = { tabs: [], activeTab: undefined, isActive: true, viewColumn: col };
+    tabGroupsState.push(targetGroup);
+    groupCreated = true;
+  }
+  for (const g of tabGroupsState) {
+    g.isActive = (g === targetGroup);
+    for (const t of g.tabs) t.isActive = false;
+  }
+  const key = tabInputKey(input);
+  let tab = targetGroup.tabs.find(t => tabInputKey(t.input) === key);
+  const closed = [];
+  if (tab) {
+    tab.label = label || tab.label;
+    tab.isPreview = !!isPreview;
+    tab.isActive = true;
+    targetGroup.activeTab = tab;
+    didChangeTabs.fire({ opened: [], closed: [], changed: [tab] });
+  } else {
+    tab = {
+      label: label || 'Untitled',
+      group: targetGroup,
+      isActive: true,
+      isDirty: false,
+      isPinned: false,
+      isPreview: !!isPreview,
+      input
+    };
+    const prevIdx = isPreview ? targetGroup.tabs.findIndex(t => t.isPreview && !t.isDirty) : -1;
+    if (prevIdx >= 0) {
+      closed.push(targetGroup.tabs[prevIdx]);
+      targetGroup.tabs[prevIdx] = tab;
+    } else {
+      targetGroup.tabs.push(tab);
+    }
+    targetGroup.activeTab = tab;
+    didChangeTabs.fire({ opened: [tab], closed, changed: [] });
+  }
+  if (groupCreated) didChangeTabGroups.fire({ opened: [targetGroup], closed: [], changed: [] });
+  return tab;
+}
+
+function parseShowOptions(columnOrOptions, preserveFocus, fallbackFragment = '') {
+  let viewColumn;
+  let opts = {};
+  if (typeof columnOrOptions === 'number') {
+    viewColumn = columnOrOptions;
+    opts = { preserveFocus: !!preserveFocus };
+  } else if (columnOrOptions && typeof columnOrOptions === 'object') {
+    viewColumn = columnOrOptions.viewColumn;
+    opts = columnOrOptions;
+    if (opts.preserveFocus === undefined && preserveFocus !== undefined) {
+      opts = Object.assign({}, opts, { preserveFocus: !!preserveFocus });
+    }
+  } else {
+    opts = { preserveFocus: !!preserveFocus };
+  }
+
+  const activeCol = (vscodeApi.window.activeTextEditor && vscodeApi.window.activeTextEditor.viewColumn) || 1;
+  const editorCol = viewColumn === -2
+    ? activeCol + 1
+    : (typeof viewColumn === 'number' && viewColumn >= 1 ? viewColumn : activeCol);
+
+  let selection = opts.selection;
+  let line1 = 0;
+  let col1 = 0;
+  if (selection && selection.start) {
+    line1 = Math.max(1, (Number(selection.start.line) || 0) + 1);
+    col1 = Math.max(1, (Number(selection.start.character) || 0) + 1);
+  } else if (fallbackFragment) {
+    const parsed = parseFragmentLineCol(fallbackFragment);
+    if (parsed) {
+      line1 = parsed.line;
+      col1 = parsed.col;
+      selection = new Selection(parsed.line - 1, parsed.col - 1, parsed.line - 1, parsed.col - 1);
+    }
+  }
+
+  return {
+    rawViewColumn: typeof viewColumn === 'number' ? viewColumn : 0,
+    editorCol,
+    selection,
+    line1,
+    col1,
+    preview: opts.preview === true,
+    preserveFocus: !!opts.preserveFocus
+  };
+}
+
+async function openDiffImpl(leftUri, rightUri, title, showArg) {
+  const [original, modified] = await Promise.all([readUriText(leftUri), readUriText(rightUri)]);
+  const displayFile = (rightUri.scheme === 'file' || !rightUri.scheme)
+    ? rightUri.fsPath
+    : ((leftUri.scheme === 'file' || !leftUri.scheme)
+      ? leftUri.fsPath
+      : (filePathFromUri(rightUri) || filePathFromUri(leftUri)));
+  const parsed = parseShowOptions(showArg, undefined, rightUri.fragment || '');
+  const tabLabel = title || `${path.basename(displayFile || 'Diff')} (Diff)`;
+
+  upsertTabInTabGroups({
+    label: tabLabel,
+    viewColumn: parsed.editorCol,
+    isPreview: parsed.preview,
+    input: new TabInputTextDiff(leftUri, rightUri)
+  });
+
+  if (rightUri.scheme === 'file' || !rightUri.scheme) {
+    try {
+      const modDoc = await vscodeApi.workspace.openTextDocument(rightUri);
+      setActiveTextEditor(createTextEditor(modDoc, { viewColumn: parsed.editorCol, selection: parsed.selection }));
+    } catch (_) {}
+  }
+
+  emitToLube({
+    event: 'open_diff',
+    leftUri: leftUri.toString(),
+    rightUri: rightUri.toString(),
+    file: displayFile,
+    title: tabLabel,
+    original,
+    modified,
+    viewColumn: parsed.rawViewColumn,
+    line: parsed.line1,
+    col: parsed.col1,
+    preview: parsed.preview,
+    preserveFocus: parsed.preserveFocus
+  });
+}
+
+async function showTextDocumentImpl(docOrUri, columnOrOptions, preserveFocus, forceText = true) {
+  let doc;
+  let fragment = '';
+  if (docOrUri && typeof docOrUri.getText === 'function' && docOrUri.uri) {
+    doc = docOrUri;
+    fragment = doc.uri.fragment || '';
+    const k = docKeyForUri(doc.uri);
+    if (k && !documents.has(k)) documents.set(k, doc);
+  } else {
+    const u = resolveUriArg(docOrUri);
+    fragment = u.fragment || '';
+    doc = await vscodeApi.workspace.openTextDocument(u);
+  }
+
+  const parsed = parseShowOptions(columnOrOptions, preserveFocus, fragment);
+  const editor = createTextEditor(doc, { viewColumn: parsed.editorCol, selection: parsed.selection });
+  setActiveTextEditor(editor);
+  upsertTabInTabGroups({
+    label: path.basename(doc.fileName || filePathFromUri(doc.uri) || 'Untitled'),
+    viewColumn: parsed.editorCol,
+    isPreview: parsed.preview,
+    input: new TabInputText(doc.uri)
+  });
+
+  emitToLube({
+    event: 'open_file',
+    file: doc.fileName,
+    viewColumn: parsed.rawViewColumn,
+    line: parsed.line1,
+    col: parsed.col1,
+    preview: parsed.preview,
+    preserveFocus: parsed.preserveFocus,
+    forceText: !!forceText
+  });
+
+  return editor;
+}
+
 function ensureDoc(filePath, langId, content) {
   const abs = path.isAbsolute(filePath) ? filePath : path.join(workspaceRoot, filePath);
   let doc = documents.get(abs);
   if (!doc) {
     doc = new TextDocument(Uri.file(abs), langId, content);
     documents.set(abs, doc);
-    vscodeApi.window.activeTextEditor = {
-      document: doc,
-      selection: new Selection(0, 0, 0, 0),
-      selections: [new Selection(0, 0, 0, 0)],
-      visibleRanges: [new Range(0, 0, Math.min(40, doc.lineCount), 0)],
-      options: { tabSize: 2, insertSpaces: true },
-      viewColumn: 1,
-      edit: async () => true,
-      insertSnippet: async () => true,
-      setDecorations() {},
-      revealRange() {}
-    };
-    vscodeApi.window.visibleTextEditors = [vscodeApi.window.activeTextEditor];
+    setActiveTextEditor(createTextEditor(doc, { viewColumn: 1 }));
     didOpenDoc.fire(doc);
   } else if (content != null && content !== doc._text) {
     doc._update(content);
@@ -2187,6 +2738,124 @@ async function handleRpcLine(line) {
       }
       const doc = ensureDoc(params.file, params.langId, params.content);
       if (method === 'docSave') didSaveDoc.fire(doc);
+      emitToLube({ id, result: { ok: true } });
+      return;
+    }
+
+    if (method === 'syncSelection') {
+      if (params.file) {
+        const doc = ensureDoc(params.file, params.langId, params.content);
+        const sel = new Selection(
+          (params.startLine || 1) - 1,
+          (params.startCol || 1) - 1,
+          (params.endLine || params.startLine || 1) - 1,
+          (params.endCol || params.startCol || 1) - 1
+        );
+        const ed = vscodeApi.window.activeTextEditor && vscodeApi.window.activeTextEditor.document === doc
+          ? vscodeApi.window.activeTextEditor
+          : createTextEditor(doc, { viewColumn: 1, selection: sel });
+        ed.selection = sel;
+        ed.selections = [sel];
+        vscodeApi.window.activeTextEditor = ed;
+        didChangeEditorSelection.fire({ textEditor: ed, selections: [sel], kind: 1 });
+      }
+      if (id) emitToLube({ id, result: { ok: true } });
+      return;
+    }
+
+    if (method === 'syncDiagnostics') {
+      if (params.file) {
+        const abs = path.isAbsolute(params.file) ? params.file : path.join(workspaceRoot, params.file);
+        const list = Array.isArray(params.items) ? params.items : [];
+        const mapped = list.map(d => {
+          const ln = Math.max(0, (Number(d.line) || 1) - 1);
+          const col = Math.max(0, (Number(d.col) || 1) - 1);
+          const sev = d.severity === 'warning' ? 1 : 0;
+          const diag = new Diagnostic(new Range(ln, col, ln, col + 80), String(d.message || ''), sev);
+          diag.source = d.source || 'lube';
+          return diag;
+        });
+        if (mapped.length > 0) externalDiagnostics.set(abs, mapped);
+        else externalDiagnostics.delete(abs);
+        didChangeDiagnostics.fire({ uris: [Uri.file(abs)] });
+      }
+      if (id) emitToLube({ id, result: { ok: true } });
+      return;
+    }
+
+    if (method === 'codeActions') {
+      const doc = ensureDoc(params.file, params.langId, params.content);
+      const sel = new Selection(
+        (params.startLine || 1) - 1,
+        (params.startCol || 1) - 1,
+        (params.endLine || params.startLine || 1) - 1,
+        (params.endCol || params.startCol || 1) - 1
+      );
+      if (Array.isArray(params.diagnostics)) {
+        const mapped = params.diagnostics.map(d => {
+          const ln = Math.max(0, (Number(d.line) || 1) - 1);
+          const col = Math.max(0, (Number(d.col) || 1) - 1);
+          const diag = new Diagnostic(new Range(ln, col, ln, col + 80), String(d.message || ''), d.severity === 'warning' ? 1 : 0);
+          diag.source = d.source || 'lube';
+          return diag;
+        });
+        if (mapped.length > 0) externalDiagnostics.set(doc.fileName, mapped);
+        else externalDiagnostics.delete(doc.fileName);
+      }
+      const allDiags = vscodeApi.languages.getDiagnostics(doc.uri);
+      const matchingDiags = allDiags.filter(d => {
+        if (!d || !d.range) return false;
+        if (d.range.intersection(sel)) return true;
+        return d.range.start.line <= sel.end.line && d.range.end.line >= sel.start.line;
+      });
+      const actionsOut = [];
+      for (const { sel: selector, provider } of codeActionProviders) {
+        if (!matchesSelector(selector, doc) || typeof provider.provideCodeActions !== 'function') continue;
+        try {
+          const res = await Promise.resolve(provider.provideCodeActions(
+            doc,
+            sel,
+            { diagnostics: matchingDiags, only: undefined, triggerKind: 1 },
+            tokenDummy
+          ));
+          if (!Array.isArray(res)) continue;
+          for (const act of res) {
+            if (!act || !act.title) continue;
+            const actionId = 'ca_' + (++codeActionSeq);
+            if (cachedCodeActions.size > 200) {
+              const oldest = cachedCodeActions.keys().next().value;
+              cachedCodeActions.delete(oldest);
+            }
+            cachedCodeActions.set(actionId, { action: act, doc });
+            actionsOut.push({
+              id: actionId,
+              title: String(act.title),
+              kind: act.kind ? (typeof act.kind === 'string' ? act.kind : String(act.kind.value || '')) : '',
+              isPreferred: !!act.isPreferred,
+              hasEdit: !!act.edit,
+              commandId: act.command ? (typeof act.command === 'string' ? act.command : String(act.command.command || '')) : (typeof act.command === 'string' ? act.command : '')
+            });
+          }
+        } catch (_) {}
+      }
+      emitToLube({ id, result: { actions: actionsOut } });
+      return;
+    }
+
+    if (method === 'applyCodeAction') {
+      const rec = cachedCodeActions.get(params.actionId);
+      if (!rec) {
+        emitToLube({ id, result: { ok: false, error: 'Code action expired' } });
+        return;
+      }
+      const act = rec.action;
+      if (act.edit) {
+        await vscodeApi.workspace.applyEdit(act.edit);
+      }
+      const cmdObj = act.command && typeof act.command === 'object' ? act.command : (typeof act.command === 'string' ? { command: act.command, arguments: act.arguments } : null);
+      if (cmdObj && cmdObj.command) {
+        await vscodeApi.commands.executeCommand(cmdObj.command, ...(Array.isArray(cmdObj.arguments) ? cmdObj.arguments : []));
+      }
       emitToLube({ id, result: { ok: true } });
       return;
     }

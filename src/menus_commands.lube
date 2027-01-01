@@ -118,11 +118,11 @@ fn build_native_menus(): List {
     {
       title: "Edit",
       items: [
-        {label: "Undo", selector: "undo:", command: "undo", key: "z", mods: ["cmd"], accel: "⌘Z"},
-        {label: "Redo", selector: "redo:", command: "redo", key: "z", mods: ["cmd", "shift"], accel: "⇧⌘Z"},
+        {label: "Undo", command: "undo", icon: "arrow.uturn.backward", key: "z", mods: ["cmd"], accel: "⌘Z"},
+        {label: "Redo", command: "redo", icon: "arrow.uturn.forward", key: "z", mods: ["cmd", "shift"], accel: "⇧⌘Z"},
         {separator: true},
-        {label: "Cut", selector: "cut:", command: "editor.action.clipboardCutAction", key: "x", mods: ["cmd"], accel: "⌘X"},
-        {label: "Copy", selector: "copy:", command: "editor.action.clipboardCopyAction", key: "c", mods: ["cmd"], accel: "⌘C"},
+        {label: "Cut", command: "editor.action.clipboardCutAction", icon: "scissors", key: "x", mods: ["cmd"], accel: "⌘X"},
+        {label: "Copy", command: "editor.action.clipboardCopyAction", icon: "doc.on.doc", key: "c", mods: ["cmd"], accel: "⌘C"},
         {
           label: "Copy As",
           submenu: [
@@ -130,10 +130,10 @@ fn build_native_menus(): List {
             {label: "Copy Relative Path", command: "copyRelativeFilePath", key: "c", mods: ["cmd", "alt", "shift"], accel: "⇧⌥⌘C"}
           ]
         },
-        {label: "Paste", selector: "paste:", command: "editor.action.clipboardPasteAction", key: "v", mods: ["cmd"], accel: "⌘V"},
+        {label: "Paste", command: "editor.action.clipboardPasteAction", icon: "doc.on.clipboard", key: "v", mods: ["cmd"], accel: "⌘V"},
         {separator: true},
-        {label: "Find", command: "actions.find", key: "f", mods: ["cmd"], accel: "⌘F"},
-        {label: "Replace", command: "editor.action.startFindReplaceAction", key: "f", mods: ["cmd", "alt"], accel: "⌥⌘F"},
+        {label: "Find", command: "actions.find", icon: "magnifyingglass", key: "f", mods: ["cmd"], accel: "⌘F"},
+        {label: "Replace", command: "editor.action.startFindReplaceAction", icon: "arrow.triangle.2.circlepath", key: "f", mods: ["cmd", "alt"], accel: "⌥⌘F"},
         {separator: true},
         {label: "Find in Files", command: "workbench.action.findInFiles", key: "f", mods: ["cmd", "shift"], accel: "⇧⌘F"},
         {label: "Replace in Files", command: "workbench.action.replaceInFiles", key: "h", mods: ["cmd", "shift"], accel: "⇧⌘H"},
@@ -146,7 +146,7 @@ fn build_native_menus(): List {
     {
       title: "Selection",
       items: [
-        {label: "Select All", selector: "selectAll:", command: "editor.action.selectAll", key: "a", mods: ["cmd"], accel: "⌘A"},
+        {label: "Select All", command: "editor.action.selectAll", icon: "selection.pin.in.out", key: "a", mods: ["cmd"], accel: "⌘A"},
         {label: "Expand Selection", command: "editor.action.smartSelect.expand", accel: "⌃⇧⌘→"},
         {label: "Shrink Selection", command: "editor.action.smartSelect.shrink", accel: "⌃⇧⌘←"},
         {separator: true},

@@ -83,15 +83,12 @@ fn git_diff_file(root: str, rel_path: str, staged: Bool = false): Object {
     }
   }
 
-  mut diff_args = ["git", "diff", "--", rel_path]
-  if staged { diff_args = ["git", "diff", "--cached", "--", rel_path] }
-  imut pres = sys.run(diff_args, {cwd: root})
   return {
     file: rel_path,
     staged: staged,
     original: original,
     modified: modified,
-    patch: pres.stdout
+    patch: ""
   }
 }
 
